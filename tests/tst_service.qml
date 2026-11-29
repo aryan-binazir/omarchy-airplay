@@ -74,14 +74,14 @@ TestCase {
     service.connectTo(tv, "61000-61010")
     service.disconnectFrom(tv)
     service.disconnectAll()
-    compare(action.runs, [["connect", tv, "61000-61010"]])
+    compare(action.runs, [["connect", tv, "61000-61010", "12000"]])
     compare(service.busyIp, tv)
     completeAndAwaitNext()
     compare(service.busyIp, tv)
     completeAndAwaitNext()
     action.complete(ok)
     compare(service.busyIp, "")
-    compare(action.runs, [["connect", tv, "61000-61010"], ["disconnect", tv], ["disconnect"]])
+    compare(action.runs, [["connect", tv, "61000-61010", "12000"], ["disconnect", tv], ["disconnect"]])
   }
 
   function test_at_most_eight_actions_wait_behind_the_running_one() {
@@ -123,11 +123,20 @@ TestCase {
     compare(service.error, "failed")
   }
 
+  function test_a_bitrate_from_the_panel_reaches_the_helper_and_sticks() {
+    service.watch("61000-61010", "0")
+    compare(action.runs, [["up", "61000-61010", "0"]])
+    action.complete(ok)
+    service.connectTo(tv)
+    tryVerify(function() { return action.runs.length === 2 }, 1000, "connect started")
+    compare(action.runs[1], ["connect", tv, "61000-61010", "0"])
+  }
+
   function test_daemon_runs_while_any_panel_is_open_and_stops_quietly() {
     service.watch("61000-61010")
     service.watch("61000-61010")
     compare(service.watchers, 2)
-    compare(action.runs, [["up", "61000-61010"]])
+    compare(action.runs, [["up", "61000-61010", "12000"]])
     completeAndAwaitNext('{"ok": false, "error": "port busy"}')
     compare(service.error, "port busy")
     action.complete(ok)

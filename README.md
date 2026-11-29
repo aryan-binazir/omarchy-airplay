@@ -44,7 +44,10 @@ The doubletake daemon runs only while the panel is open or something is being mi
 
 ## Settings
 
-`portRange` in the widget's entry in `~/.config/omarchy/shell.json` sets the local ports the receiver connects back to (at least three ports).
+Both live in the widget's entry in `~/.config/omarchy/shell.json`:
+
+- `portRange` sets the local ports the receiver connects back to (at least three ports).
+- `bitrate` is the video bitrate in kbps, 12000 by default; lower it on a weak network. `0` lets doubletake adapt it to the network, which on Wi-Fi tends to settle near 1000 and look soft. A change applies the next time the daemon starts.
 
 ## Development
 

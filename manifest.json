@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "aryan-binazir.airplay",
   "name": "AirPlay",
-  "version": "0.1.6",
+  "version": "0.1.7",
   "author": "Aryan Binazir",
   "license": "MIT",
   "description": "Mirror your desktop to an Apple TV or other AirPlay receiver from the bar. Needs doubletake.",
@@ -21,7 +21,8 @@
     "allowMultiple": false,
     "defaultSection": "right",
     "defaults": {
-      "portRange": "60000-60010"
+      "portRange": "60000-60010",
+      "bitrate": 12000
     },
     "schema": [
       {
@@ -29,6 +30,15 @@
         "type": "string",
         "label": "Local ports the receiver connects back to (allow these through your firewall)",
         "defaultValue": "60000-60010"
+      },
+      {
+        "key": "bitrate",
+        "type": "integer",
+        "label": "Video bitrate in kbps (0 lets doubletake adapt it to the network)",
+        "min": 0,
+        "max": 40000,
+        "step": 500,
+        "defaultValue": 12000
       }
     ]
   }
