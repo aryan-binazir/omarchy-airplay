@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls as Controls
 import QtQuick.Layouts
 import Quickshell
 import qs.Commons
@@ -50,6 +51,12 @@ Panel {
 
   property string cursorIp: ""
   property bool cursorActive: false
+  readonly property int cursorIndex: {
+    if (!cursorActive) return -1
+    for (var i = 0; i < rows.length; i++)
+      if (rows[i].ip === cursorIp) return i
+    return -1
+  }
 
   readonly property string heroMeta: {
     if (!ready) return strings.t("status.checking")
@@ -84,10 +91,8 @@ Panel {
 
   function moveCursor(dy) {
     if (rows.length === 0 || dy === 0) return
-    var index = -1
-    for (var i = 0; i < rows.length; i++)
-      if (rows[i].ip === cursorIp) index = i
-    if (!cursorActive || index === -1) index = dy < 0 ? rows.length - 1 : 0
+    var index = cursorIndex
+    if (index === -1) index = dy < 0 ? rows.length - 1 : 0
     else index = Math.max(0, Math.min(rows.length - 1, index + dy))
     cursorActive = true
     cursorIp = rows[index].ip
@@ -171,7 +176,7 @@ Panel {
     open: root.opened
     focusTarget: panel.loadedContent
     contentWidth: panel.fittedContentWidth(Style.space(340))
-    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight, Style.space(520))
+    contentHeight: panel.fittedContentHeight(panel.loadedContentHeight)
 
     content: PanelKeyCatcher {
       id: keyCatcher
@@ -301,11 +306,29 @@ Panel {
             fontFamily: root.fontFamily
           }
 
-          Repeater {
+          // A house full of receivers scrolls here instead of running past
+          // the panel's edge.
+          ListView {
+            width: parent.width
+            height: Math.min(contentHeight, Style.space(360))
+            spacing: receiverList.spacing
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            interactive: contentHeight > height
+
+            Controls.ScrollBar.vertical: Controls.ScrollBar { policy: Controls.ScrollBar.AsNeeded }
+
             model: root.rows
-            ReceiverRow {
+            currentIndex: root.cursorIndex
+            // Deferred a turn: a rebuilt model resets the view after this fires.
+            onCurrentIndexChanged: if (currentIndex >= 0) Qt.callLater(keepCurrentVisible)
+            function keepCurrentVisible() {
+              if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+            }
+
+            delegate: ReceiverRow {
               required property var modelData
-              width: receiverList.width
+              width: ListView.view.width
               entry: modelData
             }
           }
