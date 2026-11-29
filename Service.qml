@@ -30,6 +30,7 @@ Item {
   readonly property string error: lastError !== "" ? lastError : snapshot.error
 
   property string portRange: "60000-60010"
+  property string bitrate: "12000"
   // Open panels. The daemon is only kept up while one is open or a receiver
   // is being mirrored to.
   property int watchers: 0
@@ -96,11 +97,17 @@ Item {
     Qt.callLater(pump)
   }
 
-  function watch(ports) {
+  // What the daemon is started with. A running daemon keeps what it has.
+  function configure(ports, rate) {
     if (ports) portRange = String(ports)
+    if (rate !== undefined) bitrate = String(rate)
+  }
+
+  function watch(ports, rate) {
+    configure(ports, rate)
     watchers += 1
     lastError = ""
-    enqueue(["up", portRange])
+    enqueue(["up", portRange, bitrate])
     refresh()
   }
 
@@ -109,11 +116,11 @@ Item {
     if (watchers === 0) enqueue(["down"], "", true)
   }
 
-  function connectTo(ip, ports) {
+  function connectTo(ip, ports, rate) {
     if (!Model.validTarget(ip)) return
-    if (ports) portRange = String(ports)
+    configure(ports, rate)
     busyIp = ip
-    enqueue(["connect", ip, portRange])
+    enqueue(["connect", ip, portRange, bitrate])
   }
 
   function submitCredential(ip, kind, value) {

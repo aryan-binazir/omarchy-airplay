@@ -90,9 +90,9 @@ test("up starts the daemon in a transient user unit and waits until it answers",
   assert.ok(started.includes("--collect"))
   assert.ok(started.includes("--unit=omarchy-airplay.service"))
   assert.ok(started.includes('--property=ExecStopPost="' + box.ctlPath + '" restore-audio'))
-  assert.deepEqual(started.slice(started.indexOf("--") + 1), [box.ctlPath, "supervise", PORTS])
+  assert.deepEqual(started.slice(started.indexOf("--") + 1), [box.ctlPath, "supervise", PORTS, "12000"])
 
-  assert.deepEqual(box.daemonArgv(), ["-daemonize", "-socket", box.socketPath, "-port-range", PORTS])
+  assert.deepEqual(box.daemonArgv(), ["-daemonize", "-socket", box.socketPath, "-port-range", PORTS, "-bitrate", "12000"])
   assert.equal(box.ctl(["status"]).json.daemon, true)
 })
 
@@ -110,6 +110,24 @@ test("up refuses a port range that is malformed or too small", (t) => {
     assert.equal(result.json.ok, false, range)
     assert.equal(result.status, 1, range)
   }
+  assert.deepEqual(box.calls("systemd-run"), [])
+})
+
+test("the daemon gets the bitrate it was asked for, and 0 leaves it to doubletake", (t) => {
+  for (const rate of ["8000", "0"]) {
+    const box = sandbox(t)
+    assert.deepEqual(box.ctl(["connect", "10.0.0.9", PORTS, rate]).json, { ok: true }, rate)
+    assert.deepEqual(box.daemonArgv().slice(-2), ["-bitrate", rate], rate)
+  }
+})
+
+test("a bitrate that is malformed or out of a receiver's range starts nothing", (t) => {
+  const box = sandbox(t)
+  for (const rate of ["fast", "-1", "999", "40001", "8000;reboot", ""]) {
+    assert.equal(box.ctl(["up", PORTS, rate]).json.ok, false, rate)
+    assert.equal(box.ctl(["connect", "10.0.0.9", PORTS, rate]).json.ok, false, rate)
+  }
+  assert.equal(box.ctl(["up", PORTS, "8000", "extra"]).json.ok, false)
   assert.deepEqual(box.calls("systemd-run"), [])
 })
 

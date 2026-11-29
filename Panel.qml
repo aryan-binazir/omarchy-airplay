@@ -28,6 +28,7 @@ Panel {
   readonly property color dim: Qt.darker(foreground, 1.5)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string portRange: String(setting("portRange", "60000-60010"))
+  readonly property string bitrate: String(setting("bitrate", 12000))
 
   // Material Design "cast" and "cast connected" from the bar's Nerd Font.
   readonly property string glyphIdle: String.fromCodePoint(0xF0118)
@@ -100,7 +101,7 @@ Panel {
 
   function activate(row) {
     if (!service || !row) return
-    if (row.state === "idle") service.connectTo(row.ip, portRange)
+    if (row.state === "idle") service.connectTo(row.ip, portRange, bitrate)
     else service.disconnectFrom(row.ip)
   }
 
@@ -116,7 +117,7 @@ Panel {
   function syncWatch() {
     var want = opened && !!service
     if (want && !watching) {
-      service.watch(portRange)
+      service.watch(portRange, bitrate)
       watching = true
     } else if (!want && watching) {
       if (service) service.unwatch()
