@@ -25,6 +25,10 @@ Item {
     return row ? row.name : ""
   }
 
+  readonly property var prompt: firstWith(["pin_required"])
+  readonly property string promptKind: prompt && prompt.credentialKind === "password" ? "password" : "pin"
+  readonly property int promptMaxLength: Model.credentialMaxLength(promptKind)
+
   // "" when the last action worked, its reason otherwise.
   property string lastError: ""
   readonly property string error: lastError !== "" ? lastError : snapshot.error
@@ -123,10 +127,20 @@ Item {
     enqueue(["connect", ip, portRange, bitrate])
   }
 
-  function submitCredential(ip, kind, value) {
-    if (!Model.validTarget(ip) || !Model.credentialValid(kind, value)) return false
-    busyIp = ip
-    return enqueue(["answer", ip], value)
+  function toggleReceiver(row, ports, rate) {
+    if (!row) return
+    if (row.state === "idle") connectTo(row.ip, ports, rate)
+    else disconnectFrom(row.ip)
+  }
+
+  function answer(value) {
+    if (!prompt || !Model.credentialValid(promptKind, value)) return false
+    busyIp = prompt.ip
+    return enqueue(["answer", prompt.ip], value)
+  }
+
+  function cancelPrompt() {
+    if (prompt) disconnectFrom(prompt.ip)
   }
 
   function disconnectFrom(ip) {
