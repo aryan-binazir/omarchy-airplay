@@ -35,17 +35,18 @@ TestCase {
     tryVerify(function() { return action.runs.length === started + 1 }, 1000, "next action started")
   }
 
-  // Receivers as the helper reports them; each is [ip, name, state, credential_kind].
-  function report(streams) {
-    var list = []
-    for (var i = 0; i < streams.length; i++)
-      list.push({ device_ip: streams[i][0], device: streams[i][1], state: streams[i][2], credential_kind: streams[i][3] })
-    status.complete(JSON.stringify({ installed: true, daemon: true, devices: [], streams: list }))
+  function report(streams, devices) {
+    status.complete(JSON.stringify({ installed: true, daemon: true, devices: devices || [], streams: streams }))
     service.refresh()
   }
 
   function test_the_first_waiting_receiver_is_the_prompt_and_gets_the_answer() {
-    report([[tv, "Living Room", "streaming"], ["10.0.0.7", "Den", "pin_required", "pin"], ["10.0.0.8", "Office", "pin_required", "password"]])
+    report([
+      { device: "Living Room", device_ip: tv, state: "streaming" },
+      { device: "Kitchen", device_ip: "10.0.0.6", state: "connecting" },
+      { device: "Den", device_ip: "10.0.0.7", state: "pin_required", credential_kind: "pin" },
+      { device: "Office", device_ip: "10.0.0.8", state: "pin_required", credential_kind: "password" }
+    ])
     compare(service.prompt.ip, "10.0.0.7")
     compare(service.prompt.name, "Den")
     compare(service.promptKind, "pin")
@@ -57,7 +58,7 @@ TestCase {
   }
 
   function test_a_password_prompt_takes_one_line_of_up_to_128_characters() {
-    report([[tv, "Living Room", "pin_required", "password"]])
+    report([{ device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "password" }])
     compare(service.promptKind, "password")
     compare(service.promptMaxLength, 128)
     var longest = new Array(129).join("x")
@@ -68,7 +69,7 @@ TestCase {
   }
 
   function test_a_receiver_that_names_no_kind_is_asked_for_a_pin() {
-    report([[tv, "Living Room", "pin_required"]])
+    report([{ device: "Living Room", device_ip: tv, state: "pin_required" }])
     compare(service.promptKind, "pin")
     compare(service.promptMaxLength, 4)
     compare(service.answer("hunter2"), false)
@@ -76,10 +77,13 @@ TestCase {
   }
 
   function test_a_queued_code_still_goes_to_its_receiver_after_another_starts_waiting() {
-    report([[tv, "Living Room", "pin_required", "pin"]])
+    report([{ device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "pin" }])
     service.disconnectAll()
     verify(service.answer("6842"))
-    report([["10.0.0.7", "Den", "pin_required", "pin"], [tv, "Living Room", "pin_required", "pin"]])
+    report([
+      { device: "Den", device_ip: "10.0.0.7", state: "pin_required", credential_kind: "pin" },
+      { device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "pin" }
+    ])
     compare(service.prompt.ip, "10.0.0.7")
     completeAndAwaitNext()
     compare(action.runs[1], ["answer", tv])
@@ -91,7 +95,7 @@ TestCase {
   }
 
   function test_cancelling_with_nothing_waiting_does_nothing() {
-    report([[tv, "Living Room", "streaming"]])
+    report([{ device: "Living Room", device_ip: tv, state: "streaming" }])
     compare(service.prompt, null)
     service.cancelPrompt()
     wait(50)
@@ -111,6 +115,16 @@ TestCase {
     service.toggleReceiver(null)
     wait(50)
     compare(action.runs.length, 5)
+  }
+
+  function test_toggling_acts_on_the_row_as_drawn_even_after_a_newer_status() {
+    report([], [{ name: "Living Room", ip: tv }])
+    var drawn = service.rows[0]
+    compare(drawn.state, "idle")
+    report([{ device: "Living Room", device_ip: tv, state: "streaming" }], [{ name: "Living Room", ip: tv }])
+    compare(service.rows[0].state, "streaming")
+    service.toggleReceiver(drawn, "61000-61010", "8000")
+    compare(action.runs, [["connect", tv, "61000-61010", "8000"]])
   }
 
   function test_status_probe_fills_the_panel_and_survives_an_unreadable_answer() {
@@ -169,7 +183,7 @@ TestCase {
   }
 
   function test_a_code_the_full_queue_drops_is_not_reported_as_sent() {
-    report([[tv, "Living Room", "pin_required", "pin"]])
+    report([{ device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "pin" }])
     service.disconnectAll()
     for (var i = 1; i <= 8; i++) service.disconnectFrom("10.0.0." + i)
     compare(service.answer("6842"), false)
@@ -230,7 +244,7 @@ TestCase {
   }
 
   function test_code_goes_to_its_own_run_over_stdin_never_argv() {
-    report([[tv, "Living Room", "pin_required", "pin"]])
+    report([{ device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "pin" }])
     service.disconnectAll()
     service.disconnectFrom("10.0.0.7")
     verify(service.answer("6842"))
@@ -248,7 +262,7 @@ TestCase {
   function test_invalid_requests_never_reach_the_helper() {
     service.connectTo("10.0.0.999")
     compare(service.answer("6842"), false, "nothing is waiting for a code")
-    report([[tv, "Living Room", "pin_required", "pin"]])
+    report([{ device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "pin" }])
     compare(service.answer("12345"), false)
     compare(service.answer("68a2"), false)
     compare(service.busyIp, "")

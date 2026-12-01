@@ -130,7 +130,7 @@ function credentialMaxLength(kind) {
 
 function credentialValid(kind, value) {
   if (typeof value !== "string") return false
-  if (kind === "pin") return /^[0-9]{4}$/.test(value)
+  if (kind === "pin") return value.length === credentialMaxLength(kind) && /^[0-9]+$/.test(value)
   if (kind === "password") return value.length > 0 && value.length <= credentialMaxLength(kind) && !/[\u0000-\u001F\u007F]/.test(value)
   return false
 }

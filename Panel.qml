@@ -40,8 +40,7 @@ Panel {
   readonly property bool mirroring: !!service && service.mirroring
   readonly property bool pending: !!service && service.pending
 
-  // The receiver waiting for a code, if any. The editor follows its address,
-  // so a typed code is cleared when a different receiver starts waiting.
+  // The receiver waiting for a code, if any.
   readonly property var prompt: service ? service.prompt : null
   readonly property string promptIp: prompt ? prompt.ip : ""
   readonly property string promptKind: service ? service.promptKind : "pin"
@@ -101,10 +100,6 @@ Panel {
 
   function submitCredential(value) {
     return !!service && service.answer(value)
-  }
-
-  function cancelCredential() {
-    if (service) service.cancelPrompt()
   }
 
   function syncWatch() {
@@ -258,7 +253,7 @@ Panel {
               onAccepted: if (root.submitCredential(text)) text = ""
               Keys.onEscapePressed: {
                 text = ""
-                root.cancelCredential()
+                if (root.service) root.service.cancelPrompt()
               }
               onVisibleChanged: if (visible) Qt.callLater(forceActiveFocus)
             }
