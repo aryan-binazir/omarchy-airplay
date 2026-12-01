@@ -16,17 +16,12 @@ TestCase {
     var component = Qt.createComponent(Qt.resolvedUrl("../Service.qml"))
     verify(component.status === Component.Ready, component.errorString())
     service = component.createObject(null)
-    var oneShotTimers = []
-    for (var i = 0; i < service.data.length; i++) {
-      var child = service.data[i]
-      if (child.stopRequested !== undefined)
-        child.command[1] === "status" ? status = child : action = child
-      else if (child.repeat === false)
-        oneShotTimers.push(child)
-    }
-    verify(status && action, "both processes found")
-    compare(oneShotTimers.length, 1, "one watchdog")
-    watchdog = oneShotTimers[0]
+    status = findChild(service, "statusProcess")
+    action = findChild(service, "actionProcess")
+    watchdog = findChild(service, "watchdog")
+    verify(status, "statusProcess found")
+    verify(action, "actionProcess found")
+    verify(watchdog, "watchdog found")
   }
 
   function cleanup() {

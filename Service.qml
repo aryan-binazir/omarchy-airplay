@@ -150,6 +150,7 @@ Item {
 
   Timer {
     id: watchdog
+    objectName: "watchdog"
     interval: 30000
     onTriggered: {
       if (actionProcess.running) actionProcess.running = false
@@ -159,6 +160,7 @@ Item {
 
   Process {
     id: statusProcess
+    objectName: "statusProcess"
     command: [root.helper, "status"]
     stdout: StdioCollector {
       waitForEnd: true
@@ -168,6 +170,7 @@ Item {
 
   Process {
     id: actionProcess
+    objectName: "actionProcess"
 
     property string secret: ""
     property bool quiet: false
