@@ -40,7 +40,6 @@ Panel {
   readonly property bool mirroring: !!service && service.mirroring
   readonly property bool pending: !!service && service.pending
 
-  // The receiver waiting for a code, if any.
   readonly property var prompt: service ? service.prompt : null
   readonly property string promptIp: prompt ? prompt.ip : ""
   readonly property string promptKind: service ? service.promptKind : "pin"
