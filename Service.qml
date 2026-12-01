@@ -25,6 +25,12 @@ Item {
     return row ? row.name : ""
   }
 
+  // The receiver waiting for a code, if any. A receiver that does not say
+  // which kind it wants is asked for an on-screen PIN.
+  readonly property var prompt: firstWith(["pin_required"])
+  readonly property string promptKind: prompt && prompt.credentialKind === "password" ? "password" : "pin"
+  readonly property int promptMaxLength: Model.credentialMaxLength(promptKind)
+
   // "" when the last action worked, its reason otherwise.
   property string lastError: ""
   readonly property string error: lastError !== "" ? lastError : snapshot.error
@@ -123,10 +129,24 @@ Item {
     enqueue(["connect", ip, portRange, bitrate])
   }
 
-  function submitCredential(ip, kind, value) {
-    if (!Model.validTarget(ip) || !Model.credentialValid(kind, value)) return false
-    busyIp = ip
-    return enqueue(["answer", ip], value)
+  // Acts on the row as the panel drew it, so a click is never turned around
+  // by a status that arrived after it.
+  function toggleReceiver(row, ports, rate) {
+    if (!row) return
+    if (row.state === "idle") connectTo(row.ip, ports, rate)
+    else disconnectFrom(row.ip)
+  }
+
+  // False when the code was not taken, so the panel keeps what was typed.
+  function answer(value) {
+    if (!prompt || !Model.credentialValid(promptKind, value)) return false
+    busyIp = prompt.ip
+    return enqueue(["answer", prompt.ip], value)
+  }
+
+  // Declining a code drops the receiver that asked for it.
+  function cancelPrompt() {
+    if (prompt) disconnectFrom(prompt.ip)
   }
 
   function disconnectFrom(ip) {

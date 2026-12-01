@@ -41,14 +41,10 @@ Panel {
   readonly property bool pending: !!service && service.pending
 
   // The receiver waiting for a code, if any. The editor follows its address,
-  // so a reordered list cannot send a code to a different receiver.
-  readonly property var prompt: {
-    for (var i = 0; i < rows.length; i++)
-      if (rows[i].state === "pin_required") return rows[i]
-    return null
-  }
+  // so a typed code is cleared when a different receiver starts waiting.
+  readonly property var prompt: service ? service.prompt : null
   readonly property string promptIp: prompt ? prompt.ip : ""
-  readonly property string promptKind: prompt && prompt.credentialKind === "password" ? "password" : "pin"
+  readonly property string promptKind: service ? service.promptKind : "pin"
 
   property string cursorIp: ""
   property bool cursorActive: false
@@ -100,18 +96,15 @@ Panel {
   }
 
   function activate(row) {
-    if (!service || !row) return
-    if (row.state === "idle") service.connectTo(row.ip, portRange, bitrate)
-    else service.disconnectFrom(row.ip)
+    if (service) service.toggleReceiver(row, portRange, bitrate)
   }
 
   function submitCredential(value) {
-    if (!service || promptIp === "") return false
-    return service.submitCredential(promptIp, promptKind, value)
+    return !!service && service.answer(value)
   }
 
   function cancelCredential() {
-    if (service && promptIp !== "") service.disconnectFrom(promptIp)
+    if (service) service.cancelPrompt()
   }
 
   function syncWatch() {
@@ -257,7 +250,7 @@ Panel {
               id: credentialField
               Layout.fillWidth: true
               password: root.promptKind === "password"
-              maximumLength: root.promptKind === "password" ? 128 : 4
+              maximumLength: root.service ? root.service.promptMaxLength : 4
               inputMethodHints: root.promptKind === "password" ? Qt.ImhNone : Qt.ImhDigitsOnly
               placeholderText: root.promptKind === "password"
                 ? strings.t("prompt.passwordPlaceholder") : strings.t("prompt.pinPlaceholder")

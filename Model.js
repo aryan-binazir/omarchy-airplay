@@ -124,10 +124,14 @@ function rows(status) {
 }
 
 // An on-screen code is four ASCII digits; a receiver password is one line.
+function credentialMaxLength(kind) {
+  return kind === "password" ? 128 : 4
+}
+
 function credentialValid(kind, value) {
   if (typeof value !== "string") return false
   if (kind === "pin") return /^[0-9]{4}$/.test(value)
-  if (kind === "password") return value.length > 0 && value.length <= 128 && !/[\u0000-\u001F\u007F]/.test(value)
+  if (kind === "password") return value.length > 0 && value.length <= credentialMaxLength(kind) && !/[\u0000-\u001F\u007F]/.test(value)
   return false
 }
 
