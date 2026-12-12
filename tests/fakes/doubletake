@@ -8,6 +8,8 @@ import sys
 
 LOG = os.environ["FAKE_LOG"]
 STATE = os.environ["FAKE_DAEMON_STATE"]
+# Discovery lists the receivers the tests mirror to, unless a test's state says what it lists.
+DEVICES = [] if os.environ.get("FAKE_NO_DEVICES") else [{"name": "Receiver 10.0.0.%d" % last, "ip": "10.0.0.%d" % last, "port": 7000} for last in range(1, 10)]
 
 
 def load():
@@ -36,7 +38,7 @@ def respond(request):
     if command == "status":
         return {"ok": True, "state": state.get("state", "idle"), "error": state.get("error", ""), "streams": streams}
     if command == "devices":
-        return {"ok": True, "state": "idle", "devices": state.get("devices", [])}
+        return {"ok": True, "state": "idle", "devices": state.get("devices", DEVICES)}
     if command == "connect":
         existing = [stream for stream in streams if stream["device_ip"] == target]
         if request.get("pin"):

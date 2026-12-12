@@ -216,7 +216,7 @@ test("a mirror doubletake dropped for falling behind is started again, with soun
   const box = await mirroringWithSound(t)
   box.setDaemon({ streams: [], log: FELL_BEHIND })
   await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
-  assert.deepEqual(connects(box), [{ cmd: "connect", target: "10.0.0.9" }])
+  assert.deepEqual(connects(box), [{ cmd: "connect", target: "10.0.0.9", port: 7000 }])
   // Sound is routed afresh once the mirror is back, in case doubletake made a new output.
   const routings = () => box.calls("pactl").filter((call) => call.join(" ") === "move-sink-input 5 doubletake").length
   await waitFor(() => routings() === 2, "sound to be routed to the TV again")
@@ -332,12 +332,22 @@ test("an output picked by hand just before the drop is kept when the mirror come
 })
 
 test("a service that has not settled yet adds what its first scan found to the receivers remembered", async (t) => {
-  const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "60" })
+  const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "60", FAKE_NO_DEVICES: "1" })
   box.remember([{ name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", device_id: "CC:DD" }])
   await sleep(200)
   box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "AA:BB" }] })
   await waitFor(() => box.remembered().length === 2, "the first scan to be remembered")
   assert.deepEqual(box.remembered().map((device) => device.name), ["Living Room", "Bedroom"])
+})
+
+test("a dropped mirror is left stopped once discovery lists another receiver at its address", async (t) => {
+  const box = start(t)
+  fs.writeFileSync(box.socketPath.replace("daemon.sock", "picked"), JSON.stringify({ address: "10.0.0.9", device_id: "AA:BB" }))
+  box.setDaemon({ ...mirrorTo({ has_audio: false }), devices: [{ name: "Other", ip: "10.0.0.9", device_id: "EE:FF" }] })
+  await sleep(300)
+  box.setDaemon({ streams: [], log: FELL_BEHIND, devices: [{ name: "Other", ip: "10.0.0.9", device_id: "EE:FF" }] })
+  await sleep(500)
+  assert.deepEqual(connects(box), [])
 })
 
 test("a mirror that keeps falling behind is given up on", async (t) => {
@@ -355,9 +365,9 @@ test("a mirror that keeps falling behind is given up on", async (t) => {
 })
 
 test("a settled service remembers the receivers it found for next time", async (t) => {
-  const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "0.2" })
+  const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "0.2", FAKE_NO_DEVICES: "1" })
   assert.equal(box.remembered(), null)
   box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", port: 7000 }, { name: "Host", ip: "tv.local" }] })
   await waitFor(() => box.remembered(), "the receivers to be remembered")
-  assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "" }])
+  assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "", port: 7000 }])
 })

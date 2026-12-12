@@ -229,9 +229,14 @@ def described(devices):
     """Receivers as the widget lists them, bounded: their names come off the network."""
     return [
         {"name": text(device.get("name"), MAX_NAME), "model": text(device.get("model"), MAX_NAME),
-         "ip": text(device.get("ip"), MAX_ADDRESS), "device_id": text(device.get("device_id"), MAX_DEVICE_ID)}
+         "ip": text(device.get("ip"), MAX_ADDRESS), "device_id": text(device.get("device_id"), MAX_DEVICE_ID),
+         "port": port_number(device.get("port"))}
         for device in entries(devices) if isinstance(device, dict)
     ]
+
+
+def port_number(value):
+    return value if type(value) is int and 0 < value < 65536 else 0
 
 
 def found_receivers():
@@ -445,16 +450,15 @@ def command_connect(args):
         # A remembered row may be picked before discovery has run, and its
         # address may since have passed to another receiver. Nothing mirrored
         # is touched until discovery lists the receiver picked there.
-        if picked:
-            if status is None:
-                started = start_service(options)
-                if started.get("ok") is not True:
-                    return started
-            there = discovered_at(address, picked, 0.0 if daemon_settled() else seconds("OMARCHY_AIRPLAY_CONFIRM", 8.0))
-            if there is None:
-                return fail("that receiver was not found; pick it again")
-            if not there:
-                return fail("another receiver is at that address now; pick it again")
+        if status is None:
+            started = start_service(options)
+            if started.get("ok") is not True:
+                return started
+        there = discovered_at(address, picked, 0.0 if daemon_settled() else seconds("OMARCHY_AIRPLAY_CONFIRM", 12.0))
+        if there is None:
+            return fail("that receiver was not found; pick it again")
+        if there is False:
+            return fail("another receiver is at that address now; pick it again")
         # A daemon that already shared a screen would share it again without
         # asking, so it is restarted without that choice.
         if screen_choice_saved():
@@ -472,26 +476,31 @@ def command_connect(args):
                 ask({"cmd": "disconnect", "target": other})
         with contextlib.suppress(OSError):
             with open(picked_path(), "w") as handle:
-                json.dump({"address": address, "device_id": picked}, handle)
-        return answered(ask(connect_request(address, picked)))
+                json.dump({"address": address, "device_id": there["device_id"]}, handle)
+        return answered(ask(connect_request(there)))
 
 
-def connect_request(address, named):
-    """Named, doubletake refuses a paired receiver's address once another device holds it."""
-    request = {"cmd": "connect", "target": address}
-    if named:
-        request["device_id"] = named
+def connect_request(device):
+    """Naming the receiver has doubletake refuse a paired one's address once
+    another device holds it. The port is given because the daemon may have
+    been restarted since discovery listed it, and would assume 7000."""
+    request = {"cmd": "connect", "target": device["ip"]}
+    if device["device_id"]:
+        request["device_id"] = device["device_id"]
+    if device["port"]:
+        request["port"] = device["port"]
     return request
 
 
 def discovered_at(address, named, patience):
-    """Whether discovery lists the receiver named at this address: False when
-    it lists another there, None when it lists none there within the patience."""
+    """The receiver discovery lists at this address: False when it is not the
+    one named, None when none is listed there within the patience. A row
+    without a device id names whichever receiver is listed."""
     deadline = time.monotonic() + patience
     while True:
         for device in found_receivers():
             if device["ip"] == address:
-                return device["device_id"] in ("", named)
+                return device if named in ("", device["device_id"]) else False
         if time.monotonic() >= deadline:
             return None
         time.sleep(0.2)
@@ -824,15 +833,22 @@ def command_supervise(args):
                         # Sound was left on the TV across the gap. Unless
                         # another output was picked by hand, route it afresh:
                         # doubletake may have made a new output.
-                        by_hand = not on_tv or routed_by_hand()
-                        settle_audio()
-                        handled = by_hand
+                        if not on_tv or routed_by_hand():
+                            forget_audio_state()
+                            handled = True
+                        else:
+                            settle_audio()
+                            handled = False
                     if handled:
                         settle_audio(mirroring=True)
                     else:
                         handled = engage_audio()
                     on_tv = handled and sound_on_tv()
                 elif resuming is None:
+                    # The mirror may yet come back: note a choice made by hand
+                    # before the saved route is gone.
+                    if on_tv and sound_on_tv() and routed_by_hand():
+                        on_tv = False
                     handled = False
                     settle_audio()
                 # A mirror that just ended may yet turn out to have been dropped.
@@ -883,7 +899,8 @@ def resume(address):
         pick = picked_receiver()
         if status is None or streams_of(status) or pick is None or pick["address"] != address:
             return False
-        return (ask(connect_request(address, pick["device_id"])) or {}).get("ok") is True
+        there = discovered_at(address, pick["device_id"], 0.0)
+        return bool(there) and (ask(connect_request(there)) or {}).get("ok") is True
 
 
 def give_up(address):
