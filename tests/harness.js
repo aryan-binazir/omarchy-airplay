@@ -33,6 +33,7 @@ function sandbox(t, { without = [] } = {}) {
   const log = dir("log")
   const bin = dir("bin")
   const config = dir("config")
+  const cache = dir("cache")
   for (const fake of fs.readdirSync(FAKES)) {
     if (!without.includes(fake)) fs.symlinkSync(path.join(FAKES, fake), path.join(bin, fake))
   }
@@ -48,6 +49,7 @@ function sandbox(t, { without = [] } = {}) {
     PATH: bin,
     XDG_RUNTIME_DIR: run,
     XDG_CONFIG_HOME: config,
+    XDG_CACHE_HOME: cache,
     FAKE_LOG: log,
     FAKE_DAEMON_STATE: daemonState,
     FAKE_PACTL_STATE: pactlState,
@@ -113,6 +115,13 @@ function sandbox(t, { without = [] } = {}) {
       fs.writeFileSync(daemonState, JSON.stringify(state))
     },
     daemon: () => readJson(daemonState),
+    remembered() {
+      try { return readJson(path.join(cache, "omarchy-airplay", "receivers.json")) } catch (e) { return null }
+    },
+    remember(devices) {
+      fs.mkdirSync(path.join(cache, "omarchy-airplay"), { recursive: true })
+      fs.writeFileSync(path.join(cache, "omarchy-airplay", "receivers.json"), JSON.stringify(devices))
+    },
     setDaemon: (state) => fs.writeFileSync(daemonState, JSON.stringify(state)),
     sound: () => readJson(pactlState),
     setSound: (state) => fs.writeFileSync(pactlState, JSON.stringify(state)),

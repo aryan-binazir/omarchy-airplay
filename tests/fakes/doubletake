@@ -28,6 +28,10 @@ def respond(request):
     state = load()
     streams = state.setdefault("streams", [])
     command = request.get("cmd")
+    # A test's log line comes out with the answer that first shows its state.
+    if state.get("log"):
+        print(state.pop("log"), file=sys.stderr, flush=True)
+        save(state)
     target = request.get("target", "")
     if command == "status":
         return {"ok": True, "state": state.get("state", "idle"), "error": state.get("error", ""), "streams": streams}
