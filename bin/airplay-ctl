@@ -226,12 +226,13 @@ def receivers_path():
 
 
 def described(devices):
-    """Receivers as the widget lists them, bounded: their names come off the network."""
+    """Receivers as the widget lists them, bounded: their names come off the
+    network. Speakers that only take audio cannot be mirrored to."""
     return [
         {"name": text(device.get("name"), MAX_NAME), "model": text(device.get("model"), MAX_NAME),
          "ip": text(device.get("ip"), MAX_ADDRESS), "device_id": text(device.get("device_id"), MAX_DEVICE_ID),
          "port": port_number(device.get("port"))}
-        for device in entries(devices) if isinstance(device, dict)
+        for device in entries(devices) if isinstance(device, dict) and device.get("audio_only") is not True
     ]
 
 

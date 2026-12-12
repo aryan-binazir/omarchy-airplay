@@ -48,6 +48,14 @@ test("status merges the daemon's streams, receivers and last error, and the widg
   ])
 })
 
+test("speakers that only take audio are not listed, remembered or mirrored to", async (t) => {
+  const box = sandbox(t)
+  const speaker = { name: "Kitchen", model: "AudioAccessory5,1", ip: "10.0.0.3", port: 7000, device_id: "CC:DD", audio_only: true }
+  await box.startDaemon({ devices: [speaker, TV] })
+  assert.deepEqual(box.ctl(["status"]).json.devices.map((device) => device.name), ["Living Room"])
+  assert.match(box.ctl(["connect", "10.0.0.3", PORTS]).json.error, /not found/)
+})
+
 test("status stays small whatever the daemon and the network say", async (t) => {
   const box = sandbox(t)
   const devices = []
