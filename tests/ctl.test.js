@@ -17,14 +17,14 @@ test("status says when doubletake is not installed", (t) => {
 
 test("status reports a stopped daemon", (t) => {
   const box = sandbox(t)
-  assert.deepEqual(box.ctl(["status"]).json, { installed: true, daemon: false })
+  assert.deepEqual(box.ctl(["status"]).json, { installed: true, daemon: false, devices: [] })
 })
 
 test("a socket nobody answers on is a stopped daemon", (t) => {
   const box = sandbox(t)
   fs.mkdirSync(path.dirname(box.socketPath), { recursive: true })
   fs.writeFileSync(box.socketPath, "")
-  assert.deepEqual(box.ctl(["status"]).json, { installed: true, daemon: false })
+  assert.deepEqual(box.ctl(["status"]).json, { installed: true, daemon: false, devices: [] })
 })
 
 test("status merges the daemon's streams, receivers and last error, and the widget reads them back as rows", async (t) => {
@@ -37,14 +37,14 @@ test("status merges the daemon's streams, receivers and last error, and the widg
     daemon: true,
     state: "pin_required",
     error: "earlier failure",
-    devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9" }],
+    devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", id: "AA:BB" }],
     streams: [{ device: "Lounge", device_ip: "10.0.0.9", state: "pin_required", credential_kind: "pin", has_audio: false }]
   })
 
   const status = Model.parseStatus(result.stdout)
   assert.deepEqual([status.ok, status.installed, status.daemon, status.error], [true, true, true, "earlier failure"])
   assert.deepEqual(Model.rows(status), [
-    { ip: "10.0.0.9", name: "Lounge", model: "AppleTV14,1", state: "pin_required", credentialKind: "pin" }
+    { ip: "10.0.0.9", name: "Lounge", model: "AppleTV14,1", id: "AA:BB", state: "pin_required", credentialKind: "pin" }
   ])
 })
 
@@ -90,9 +90,10 @@ test("up starts the daemon in a transient user unit and waits until it answers",
   assert.ok(started.includes("--collect"))
   assert.ok(started.includes("--unit=omarchy-airplay.service"))
   assert.ok(started.includes('--property=ExecStopPost="' + box.ctlPath + '" restore-audio'))
-  assert.deepEqual(started.slice(started.indexOf("--") + 1), [box.ctlPath, "supervise", PORTS, "12000"])
+  assert.ok(started.includes("--setenv=XDG_CACHE_HOME=" + box.cache))
+  assert.deepEqual(started.slice(started.indexOf("--") + 1), [box.ctlPath, "supervise", PORTS, "12000", "1000"])
 
-  assert.deepEqual(box.daemonArgv(), ["-daemonize", "-socket", box.socketPath, "-port-range", PORTS, "-bitrate", "12000"])
+  assert.deepEqual(box.daemonArgv(), ["-daemonize", "-audio-source", "output", "-socket", box.socketPath, "-port-range", PORTS, "-bitrate", "12000", "-target-latency-ms", "1000"])
   assert.equal(box.ctl(["status"]).json.daemon, true)
 })
 
@@ -117,7 +118,7 @@ test("the daemon gets the bitrate it was asked for, and 0 leaves it to doubletak
   for (const rate of ["8000", "0"]) {
     const box = sandbox(t)
     assert.deepEqual(box.ctl(["connect", "10.0.0.9", PORTS, rate]).json, { ok: true }, rate)
-    assert.deepEqual(box.daemonArgv().slice(-2), ["-bitrate", rate], rate)
+    assert.deepEqual(box.daemonArgv().slice(-4, -2), ["-bitrate", rate], rate)
   }
 })
 
@@ -129,6 +130,89 @@ test("a bitrate that is malformed or out of a receiver's range starts nothing", 
   }
   assert.equal(box.ctl(["up", PORTS, "8000", "extra"]).json.ok, false)
   assert.deepEqual(box.calls("systemd-run"), [])
+})
+
+test("the daemon gets the latency it was asked for, and 0 leaves it to doubletake", (t) => {
+  for (const lag of ["250", "0"]) {
+    const box = sandbox(t)
+    assert.deepEqual(box.ctl(["connect", "10.0.0.9", PORTS, "8000", lag]).json, { ok: true }, lag)
+    assert.deepEqual(box.daemonArgv().slice(-2), ["-target-latency-ms", lag], lag)
+  }
+})
+
+test("a latency that is malformed or more than doubletake takes starts nothing", (t) => {
+  const box = sandbox(t)
+  for (const lag of ["slow", "-1", "2001", "500;reboot", ""]) {
+    assert.equal(box.ctl(["up", PORTS, "8000", lag]).json.ok, false, lag)
+    assert.equal(box.ctl(["connect", "10.0.0.9", PORTS, "8000", lag]).json.ok, false, lag)
+  }
+  assert.equal(box.ctl(["up", PORTS, "8000", "500", "extra"]).json.ok, false)
+  assert.deepEqual(box.calls("systemd-run"), [])
+})
+
+const LISTED_TV = { name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", id: "AA:BB" }
+const BEDROOM = { name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", id: "CC:DD" }
+const saved = ({ id, ...device }) => ({ ...device, device_id: id })
+
+test("receivers remembered from last time are listed before the daemon is up", (t) => {
+  const box = sandbox(t)
+  box.remember([LISTED_TV, BEDROOM].map(saved))
+  const result = box.ctl(["status"])
+  assert.deepEqual(result.json, { installed: true, daemon: false, devices: [LISTED_TV, BEDROOM] })
+  assert.deepEqual(Model.rows(Model.parseStatus(result.stdout)).map((row) => row.name), ["Living Room", "Bedroom"])
+})
+
+test("a daemon still on its first scans lists what it found with the receivers remembered", async (t) => {
+  const box = sandbox(t)
+  box.remember([LISTED_TV, BEDROOM].map(saved))
+  await box.startDaemon({ devices: [] })
+  assert.deepEqual(box.ctl(["status"]).json.devices, [LISTED_TV, BEDROOM])
+  box.setDaemon({ devices: [{ ...TV, name: "Lounge" }] })
+  assert.deepEqual(box.ctl(["status"]).json.devices, [{ ...LISTED_TV, name: "Lounge" }, BEDROOM])
+})
+
+test("once the daemon has settled, only the receivers it lists are shown", async (t) => {
+  const box = sandbox(t)
+  box.remember([LISTED_TV, BEDROOM].map(saved))
+  await box.startDaemon({ devices: [TV] })
+  await new Promise((resolve) => setTimeout(resolve, 150))
+  assert.deepEqual(box.ctl(["status"], "", { OMARCHY_AIRPLAY_SETTLE: "0.1" }).json.devices, [LISTED_TV])
+})
+
+test("connect names the receiver its row was listed as, and refuses unless discovery lists it at the address", async (t) => {
+  const box = sandbox(t)
+  await box.startDaemon({ devices: [TV, { ...TV, ip: "10.0.0.7", device_id: "EE:FF" }] })
+  const sent = () => box.calls("requests").filter((request) => request.cmd === "connect")
+  assert.deepEqual(box.ctl(["connect", "10.0.0.9", PORTS, "8000", "1000", "AA:BB"]).json, { ok: true })
+  assert.deepEqual(sent(), [{ cmd: "connect", target: "10.0.0.9", device_id: "AA:BB", port: 7000 }])
+
+  const moved = box.ctl(["connect", "10.0.0.7", PORTS, "8000", "1000", "CC:DD"])
+  assert.equal(moved.json.ok, false)
+  assert.match(moved.json.error, /another receiver/)
+  assert.equal(box.ctl(["connect", "10.0.0.7", PORTS, "8000", "1000", "--pair"]).json.ok, false)
+  assert.match(box.ctl(["connect", "10.0.0.5", PORTS, "8000", "1000", "CC:DD"]).json.error, /not found/)
+  assert.match(box.ctl(["connect", "10.0.0.5", PORTS]).json.error, /not found/)
+  box.setDaemon({ ...box.daemon(), devices: [{ ...TV, ip: "10.0.0.7", device_id: "" }] })
+  assert.match(box.ctl(["connect", "10.0.0.7", PORTS, "8000", "1000", "CC:DD"]).json.error, /another receiver/)
+  assert.equal(sent().length, 1)
+  assert.deepEqual(box.daemon().streams.map((stream) => stream.device_ip), ["10.0.0.9"])
+})
+
+test("a remembered row picked before discovery has run waits for discovery to list it", async (t) => {
+  const box = sandbox(t)
+  await box.startDaemon({ devices: [] })
+  setTimeout(() => box.setDaemon({ devices: [TV] }), 250)
+  const result = await box.ctlKeepingStdinOpen(["connect", "10.0.0.9", PORTS, "8000", "1000", "AA:BB"], "")
+  assert.deepEqual(result.json, { ok: true })
+  assert.deepEqual(box.daemon().streams.map((stream) => stream.device_ip), ["10.0.0.9"])
+})
+
+test("remembered receivers are bounded and need an address literal", (t) => {
+  const box = sandbox(t)
+  box.remember([{ name: "n".repeat(400), model: 7, ip: "10.0.0.9" }, { name: "Host", ip: "tv.local" }, "junk"])
+  assert.deepEqual(box.ctl(["status"]).json.devices, [{ name: "n".repeat(160), model: "", ip: "10.0.0.9", id: "" }])
+  box.remember({ not: "a list" })
+  assert.deepEqual(box.ctl(["status"]).json.devices, [])
 })
 
 test("up leaves a running doubletake.service alone and says so", (t) => {

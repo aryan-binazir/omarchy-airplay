@@ -35,6 +35,7 @@ Item {
 
   property string portRange: "60000-60010"
   property string bitrate: "12000"
+  property string latency: "1000"
   // Open panels. The daemon is only kept up while one is open or a receiver
   // is being mirrored to.
   property int watchers: 0
@@ -102,16 +103,17 @@ Item {
   }
 
   // What the daemon is started with. A running daemon keeps what it has.
-  function configure(ports, rate) {
+  function configure(ports, rate, lag) {
     if (ports) portRange = String(ports)
     if (rate !== undefined) bitrate = String(rate)
+    if (lag !== undefined) latency = String(lag)
   }
 
-  function watch(ports, rate) {
-    configure(ports, rate)
+  function watch(ports, rate, lag) {
+    configure(ports, rate, lag)
     watchers += 1
     lastError = ""
-    enqueue(["up", portRange, bitrate])
+    enqueue(["up", portRange, bitrate, latency])
     refresh()
   }
 
@@ -120,16 +122,18 @@ Item {
     if (watchers === 0) enqueue(["down"], "", true)
   }
 
-  function connectTo(ip, ports, rate) {
+  // The device id is the one the row was drawn with: by the time it is
+  // picked, another receiver may hold the address.
+  function connectTo(ip, ports, rate, lag, deviceId) {
     if (!Model.validTarget(ip)) return
-    configure(ports, rate)
+    configure(ports, rate, lag)
     busyIp = ip
-    enqueue(["connect", ip, portRange, bitrate])
+    enqueue(["connect", ip, portRange, bitrate, latency].concat(deviceId ? [String(deviceId)] : []))
   }
 
-  function toggleReceiver(row, ports, rate) {
+  function toggleReceiver(row, ports, rate, lag) {
     if (!row) return
-    if (row.state === "idle") connectTo(row.ip, ports, rate)
+    if (row.state === "idle") connectTo(row.ip, ports, rate, lag, row.id)
     else disconnectFrom(row.ip)
   }
 

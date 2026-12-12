@@ -29,6 +29,7 @@ Panel {
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
   readonly property string portRange: String(setting("portRange", "60000-60010"))
   readonly property string bitrate: String(setting("bitrate", 12000))
+  readonly property string latency: String(setting("latency", 1000))
 
   // Material Design "cast" and "cast connected" from the bar's Nerd Font.
   readonly property string glyphIdle: String.fromCodePoint(0xF0118)
@@ -94,7 +95,7 @@ Panel {
   }
 
   function activate(row) {
-    if (service) service.toggleReceiver(row, portRange, bitrate)
+    if (service) service.toggleReceiver(row, portRange, bitrate, latency)
   }
 
   function submitCredential(value) {
@@ -104,7 +105,7 @@ Panel {
   function syncWatch() {
     var want = opened && !!service
     if (want && !watching) {
-      service.watch(portRange, bitrate)
+      service.watch(portRange, bitrate, latency)
       watching = true
     } else if (!want && watching) {
       if (service) service.unwatch()

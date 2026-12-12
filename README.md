@@ -9,7 +9,7 @@ It wraps [doubletake](https://github.com/omarroth/doubletake), which does the Ai
 ## Requirements
 
 - Omarchy 4.5 or later
-- doubletake 0.6 and the GStreamer plugins it needs:
+- doubletake 0.7 and the GStreamer plugins it needs:
 
   ```sh
   yay -S doubletake-bin
@@ -38,16 +38,19 @@ The widget is part of the Omarchy shell, so it is there after every login.
 - **Right click** stops mirroring.
 - The first time you mirror to an Apple TV it shows a 4-digit code; type it into the panel.
 - Each time you start mirroring, a screen-share picker asks what to share: a screen, a window or a region.
+- The TV plays about a second behind your screen, so a Wi-Fi stall does not end the mirror. If doubletake still drops it for falling behind, the widget starts it again by itself, on the same screen; after starting it again five times in five minutes it leaves it stopped. A mirror the TV ends is left stopped.
+- The panel lists the receivers it found last time straight away, and corrects the list once the search has run. A receiver picked before then is mirrored to once the search has found it at the same address.
 - While mirroring, sound plays on the TV only. When mirroring stops, sound goes back to the output you had before. If you pick another output while mirroring, that choice is kept.
 
 The doubletake daemon runs only while the panel is open or something is being mirrored, in a user unit named `omarchy-airplay.service`. Once the panel is closed it stops as soon as mirroring ends, and in any case after five minutes without mirroring. If doubletake's own `doubletake.service` is running, the widget leaves it alone and asks you to stop it.
 
 ## Settings
 
-Both live in the widget's entry in `~/.config/omarchy/shell.json`:
+They live in the widget's entry in `~/.config/omarchy/shell.json`:
 
 - `portRange` sets the local ports the receiver connects back to (at least three ports).
 - `bitrate` is the video bitrate in kbps, 12000 by default; lower it on a weak network. `0` lets doubletake adapt it to the network, which on Wi-Fi tends to settle near 1000 and look soft. A change applies the next time the daemon starts.
+- `latency` is how far the TV plays behind your screen, in milliseconds, 1000 by default and at most 2000. doubletake drops a mirror once the receiver falls further behind than this, so a lower value is more responsive and a higher one survives longer stalls. `0` is doubletake's own 250. A change applies the next time the daemon starts.
 
 ## Development
 

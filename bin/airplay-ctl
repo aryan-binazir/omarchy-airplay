@@ -11,12 +11,14 @@ import fcntl
 import ipaddress
 import json
 import os
+import queue
 import re
 import shutil
 import signal
 import socket
 import subprocess
 import sys
+import threading
 import time
 
 UNIT = "omarchy-airplay.service"
@@ -25,12 +27,20 @@ DEFAULT_PORT_RANGE = "60000-60010"
 # kbps. Left to itself doubletake adapts the bitrate to the network and sinks
 # to 1000 on ordinary Wi-Fi jitter; a fixed one switches that off.
 DEFAULT_BITRATE = "12000"
+# Milliseconds the TV plays behind the screen. doubletake drops a mirror once
+# the receiver lags its queue by more than this, and its own 250 loses to an
+# ordinary Wi-Fi stall.
+DEFAULT_LATENCY = "1000"
+# A mirror doubletake dropped is started again, but not one that keeps falling.
+RESUME_LIMIT = 5
+RESUME_WINDOW = 300.0
 SELF = os.path.abspath(__file__)
 
 MAX_REPLY = 1 << 20
 MAX_ENTRIES = 64
 MAX_NAME = 160
 MAX_ADDRESS = 45
+MAX_DEVICE_ID = 64
 MAX_ERROR = 500
 MAX_CREDENTIAL = 128
 SOCKET_TIMEOUT = 3.0
@@ -58,6 +68,30 @@ def runtime_dir():
 
 def socket_path():
     return os.path.join(runtime_dir(), "daemon.sock")
+
+
+def picked_path():
+    """The receiver last picked, from its connect until it is stopped. Only
+    that one is started again after a drop."""
+    return os.path.join(runtime_dir(), "picked")
+
+
+def picked_receiver():
+    try:
+        with open(picked_path()) as handle:
+            pick = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(pick, dict) or not isinstance(pick.get("address"), str):
+        return None
+    return {"address": pick["address"], "device_id": text(pick.get("device_id"), MAX_DEVICE_ID)}
+
+
+def forget_picked(address=None):
+    pick = picked_receiver()
+    if address is None or pick is None or pick["address"] == address:
+        with contextlib.suppress(OSError):
+            os.unlink(picked_path())
 
 
 def stop_request_path():
@@ -134,17 +168,27 @@ def bitrate(text):
     return str(value)
 
 
+def latency(text):
+    """Milliseconds up to the most doubletake takes, or 0 for its own default."""
+    if not re.fullmatch(r"[0-9]{1,4}", text) or int(text) > 2000:
+        return None
+    return str(int(text))
+
+
 def daemon_options(args):
-    """`[port range] [bitrate]` as given to up, connect and supervise, or a refusal."""
-    if len(args) > 2:
-        return None, fail("usage: [port range] [bitrate]")
+    """`[port range] [bitrate] [latency]` as given to up, connect and supervise, or a refusal."""
+    if len(args) > 3:
+        return None, fail("usage: [port range] [bitrate] [latency]")
     ports = port_range(args[0] if args else DEFAULT_PORT_RANGE)
     if ports is None:
         return None, fail("the port range must look like 60000-60010, with at least three unprivileged ports")
     rate = bitrate(args[1] if len(args) > 1 else DEFAULT_BITRATE)
     if rate is None:
         return None, fail("the bitrate must be 0 or between 1000 and 40000 kbps")
-    return (ports, rate), None
+    lag = latency(args[2] if len(args) > 2 else DEFAULT_LATENCY)
+    if lag is None:
+        return None, fail("the latency must be between 0 and 2000 ms")
+    return (ports, rate, lag), None
 
 
 def receiver(text):
@@ -176,9 +220,87 @@ def text(value, limit):
     return value[:limit] if isinstance(value, str) else ""
 
 
+def receivers_path():
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
+    return os.path.join(base, "omarchy-airplay", "receivers.json")
+
+
+def described(devices):
+    """Receivers as the widget lists them, bounded: their names come off the network."""
+    return [
+        {"name": text(device.get("name"), MAX_NAME), "model": text(device.get("model"), MAX_NAME),
+         "ip": text(device.get("ip"), MAX_ADDRESS), "device_id": text(device.get("device_id"), MAX_DEVICE_ID),
+         "port": port_number(device.get("port"))}
+        for device in entries(devices) if isinstance(device, dict)
+    ]
+
+
+def port_number(value):
+    return value if type(value) is int and 0 < value < 65536 else 0
+
+
+def found_receivers():
+    return described((ask({"cmd": "devices"}) or {}).get("devices"))
+
+
+def with_remembered(found):
+    """What the daemon found, then the remembered receivers it has not found."""
+    known = {device["ip"] for device in found}
+    return (found + [device for device in remembered_receivers() if device["ip"] not in known])[:MAX_ENTRIES]
+
+
+def device_id(text):
+    if not re.fullmatch(r"[0-9A-Za-z:._-]{0,%d}" % MAX_DEVICE_ID, text):
+        return None
+    return text
+
+
+def listed(devices):
+    return [{"name": device["name"], "model": device["model"], "ip": device["ip"], "id": device["device_id"]}
+            for device in devices]
+
+
+def remembered_receivers():
+    """The receivers the last settled daemon listed."""
+    try:
+        with open(receivers_path()) as handle:
+            return [device for device in described(json.load(handle)) if receiver(device["ip"])]
+    except (OSError, ValueError):
+        return []
+
+
+def remember_receivers(devices):
+    devices = [device for device in devices if receiver(device["ip"])]
+    if not devices or devices == remembered_receivers():
+        return
+    temporary = receivers_path() + ".tmp"
+    try:
+        os.makedirs(os.path.dirname(temporary), mode=0o700, exist_ok=True)
+        with open(temporary, "w") as handle:
+            json.dump(devices, handle)
+        os.replace(temporary, receivers_path())
+    except OSError:
+        pass
+
+
+def settle_time():
+    """How long a new daemon takes to list every receiver: two of its 5 s scans."""
+    return seconds("OMARCHY_AIRPLAY_SETTLE", 12.0)
+
+
+def daemon_settled():
+    try:
+        return time.time() - os.stat(socket_path()).st_mtime >= settle_time()
+    except OSError:
+        return False
+
+
 def command_status(_args):
     """The daemon's state, cut down to the fields the widget shows, plus the
     overall state and has_audio for whoever runs `status` by hand.
+
+    A daemon lists nothing until its first scan ends, so until it has settled
+    the receivers remembered from last time are listed with whatever it found.
 
     Receiver names come off the network, so everything is bounded here before
     the shell collects it."""
@@ -186,13 +308,10 @@ def command_status(_args):
         return {"installed": False, "daemon": False}
     status = ask({"cmd": "status"})
     if status is None:
-        return {"installed": True, "daemon": False}
-    found = ask({"cmd": "devices"}) or {}
-    devices = [
-        {"name": text(device.get("name"), MAX_NAME), "model": text(device.get("model"), MAX_NAME),
-         "ip": text(device.get("ip"), MAX_ADDRESS)}
-        for device in entries(found.get("devices")) if isinstance(device, dict)
-    ]
+        return {"installed": True, "daemon": False, "devices": listed(remembered_receivers())}
+    devices = found_receivers()
+    if not daemon_settled():
+        devices = with_remembered(devices)
     streams = [
         {"device": text(stream.get("device"), MAX_NAME), "device_ip": text(stream.get("device_ip"), MAX_ADDRESS),
          "state": text(stream.get("state"), 32), "credential_kind": text(stream.get("credential_kind"), 16),
@@ -204,7 +323,7 @@ def command_status(_args):
         "daemon": True,
         "state": text(status.get("state"), 32) or "idle",
         "error": text(status.get("error"), MAX_ERROR),
-        "devices": devices,
+        "devices": listed(devices),
         "streams": streams,
     }
 
@@ -237,6 +356,8 @@ def start_service(options):
              "--description=AirPlay mirroring for the Omarchy bar",
              "--property=TimeoutStopSec=10",
              "--property=ExecStopPost=%s restore-audio" % unit_value(SELF),
+             # The unit reads and writes the same remembered receivers as the shell.
+             "--setenv=XDG_CACHE_HOME=" + os.path.dirname(os.path.dirname(receivers_path())),
              "--", SELF, "supervise", *options],
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=15)
     except (OSError, subprocess.TimeoutExpired):
@@ -302,17 +423,22 @@ def command_answer(args):
 
 
 def command_connect(args):
-    """`connect <address> <port range> [bitrate]` mirrors to a receiver, asking which screen to share."""
+    """`connect <address> <port range> [bitrate] [latency] [device id]` mirrors to
+    a receiver, asking which screen to share. The device id is the one the
+    row picked was listed with: a receiver's address can pass to another."""
     # A Service.qml from before `answer` can still be running while an update
     # replaces this file.
     if len(args) == 2 and args[1] == "--credential-stdin":
         return command_answer(args[:1])
     if len(args) < 2:
-        return fail("usage: airplay-ctl connect <address> <port range> [bitrate]")
+        return fail("usage: airplay-ctl connect <address> <port range> [bitrate] [latency] [device id]")
     address = receiver(args[0])
     if address is None:
         return fail("a receiver is named by its IP address")
-    options, refusal = daemon_options(args[1:])
+    picked = device_id(args[4]) if len(args) > 4 else ""
+    if picked is None:
+        return fail("that device id cannot be used")
+    options, refusal = daemon_options(args[1:4])
     if refusal:
         return refusal
 
@@ -321,6 +447,18 @@ def command_connect(args):
         streams = streams_of(status) if status is not None else []
         if any(stream.get("device_ip") == address for stream in streams):
             return OK
+        # A remembered row may be picked before discovery has run, and its
+        # address may since have passed to another receiver. Nothing mirrored
+        # is touched until discovery lists the receiver picked there.
+        if status is None:
+            started = start_service(options)
+            if started.get("ok") is not True:
+                return started
+        there = discovered_at(address, picked, 0.0 if daemon_settled() else seconds("OMARCHY_AIRPLAY_CONFIRM", 12.0))
+        if there is None:
+            return fail("that receiver was not found; pick it again")
+        if there is False:
+            return fail("another receiver is at that address now; pick it again")
         # A daemon that already shared a screen would share it again without
         # asking, so it is restarted without that choice.
         if screen_choice_saved():
@@ -336,7 +474,36 @@ def command_connect(args):
             other = stream.get("device_ip")
             if isinstance(other, str) and other:
                 ask({"cmd": "disconnect", "target": other})
-        return answered(ask({"cmd": "connect", "target": address}))
+        with contextlib.suppress(OSError):
+            with open(picked_path(), "w") as handle:
+                json.dump({"address": address, "device_id": there["device_id"]}, handle)
+        return answered(ask(connect_request(there)))
+
+
+def connect_request(device):
+    """Naming the receiver has doubletake refuse a paired one's address once
+    another device holds it. The port is given because the daemon may have
+    been restarted since discovery listed it, and would assume 7000."""
+    request = {"cmd": "connect", "target": device["ip"]}
+    if device["device_id"]:
+        request["device_id"] = device["device_id"]
+    if device["port"]:
+        request["port"] = device["port"]
+    return request
+
+
+def discovered_at(address, named, patience):
+    """The receiver discovery lists at this address: False when it is not the
+    one named, None when none is listed there within the patience. A row
+    without a device id names whichever receiver is listed."""
+    deadline = time.monotonic() + patience
+    while True:
+        for device in found_receivers():
+            if device["ip"] == address:
+                return device if named in ("", device["device_id"]) else False
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.2)
 
 
 def command_disconnect(args):
@@ -349,6 +516,7 @@ def command_disconnect(args):
             return fail("a receiver is named by its IP address")
 
     with lock():
+        forget_picked(address)
         status = ask({"cmd": "status"})
         if status is None:
             return OK
@@ -459,6 +627,25 @@ def audio_lock():
         yield
 
 
+def sound_on_tv():
+    """Whether sound is on the TV by this service's doing."""
+    with audio_lock():
+        return load_audio_state() is not None
+
+
+def routed_by_hand():
+    """Whether, with sound sent to the TV, someone has since picked another
+    output: the default is neither the TV's output nor, if that output is
+    gone, the one the sound server would fall back to."""
+    with audio_lock():
+        state = load_audio_state()
+        outputs = sound_outputs()
+        if state is None or outputs is None:
+            return False
+        by_name, default = outputs
+        return default != state["mirror"] and (state["mirror"] in by_name or default != state["previous"])
+
+
 def load_audio_state():
     """What was saved before sound was sent to the TV, or None."""
     try:
@@ -558,7 +745,7 @@ def command_supervise(args):
     options, refusal = daemon_options(args)
     if refusal:
         return refusal
-    ports, rate = options
+    ports, rate, lag = options
     ensure_runtime_dir()
     os.chmod(runtime_dir(), 0o700)
     if ask({"cmd": "status"}) is not None:
@@ -575,15 +762,29 @@ def command_supervise(args):
     daemon = None
     try:
         try:
-            daemon = subprocess.Popen(["doubletake", "-daemonize", "-socket", socket_path(), "-port-range", ports,
-                                       "-bitrate", rate], stdin=subprocess.DEVNULL)
+            # Since 0.7 doubletake copies the default output unless asked for
+            # an output of its own, which is the one sound is moved to.
+            daemon = subprocess.Popen(["doubletake", "-daemonize", "-audio-source", "output",
+                                       "-socket", socket_path(), "-port-range", ports,
+                                       "-bitrate", rate, "-target-latency-ms", lag],
+                                      stdin=subprocess.DEVNULL, stderr=subprocess.PIPE)
         except OSError:
             return fail("doubletake is not installed")
+        drops = queue.SimpleQueue()
+        threading.Thread(target=relay_log, args=(daemon.stderr, drops), daemon=True).start()
 
         tick = seconds("OMARCHY_AIRPLAY_TICK", 1.0)
         idle_limit = seconds("OMARCHY_AIRPLAY_IDLE", 300.0)
         last_mirror = time.monotonic()
+        remember_at = last_mirror + settle_time()
+        remembered = False
         handled = False
+        on_tv = False
+        notice = seconds("OMARCHY_AIRPLAY_NOTICE", 3.0)
+        seen = {}
+        fallen = {}
+        resumes = []
+        resuming = None
         while True:
             # A timed wait polls the child every few milliseconds; a plain sleep
             # wakes once per tick.
@@ -596,18 +797,74 @@ def command_supervise(args):
             # where it is, and only the idle clock keeps running.
             if status is not None:
                 streams = streams_of(status)
+                now = time.monotonic()
                 if streams:
-                    last_mirror = time.monotonic()
+                    last_mirror = now
+                present = {stream.get("device_ip") for stream in streams} - {None}
+                in_state = lambda state: {stream.get("device_ip") for stream in streams
+                                          if stream.get("state") == state} & present
+                streaming = in_state("streaming")
+                # A drop is logged around the moment the mirror leaves the
+                # status. Only a receiver seen mirrored within those few
+                # seconds is resumed: log lines carry names off the network.
+                while not drops.empty():
+                    fallen[drops.get()] = now
+                seen.update((address, now) for address in streaming)
+                # Picking another receiver ends any claim of the one before.
+                recent = lambda noted: {address: moment for address, moment in noted.items()
+                                        if now - moment <= notice and (not present or address in present)}
+                seen, fallen = recent(seen), recent(fallen)
+                dropped = [address for address in fallen if address in seen and address not in present]
+                for address in dropped:
+                    del fallen[address]
+                resumes = [moment for moment in resumes if now - moment < RESUME_WINDOW]
+                if dropped and len(resumes) < RESUME_LIMIT and resume(dropped[0]):
+                    resumes.append(now)
+                    resuming = dropped[0]
+                    last_mirror = now
+                    continue
+                if resuming not in streaming | in_state("connecting"):
+                    if resuming in in_state("pin_required"):
+                        give_up(resuming)
+                    resuming = None
                 if any(stream.get("state") == "streaming" and stream.get("has_audio") is True for stream in streams):
+                    if resuming is not None and resuming in streaming:
+                        resuming = None
+                        # Sound was left on the TV across the gap. Unless
+                        # another output was picked by hand, route it afresh:
+                        # doubletake may have made a new output.
+                        if not on_tv or routed_by_hand():
+                            forget_audio_state()
+                            handled = True
+                        else:
+                            settle_audio()
+                            handled = False
                     if handled:
                         settle_audio(mirroring=True)
                     else:
                         handled = engage_audio()
-                else:
+                    on_tv = handled and sound_on_tv()
+                elif resuming is None:
+                    # The mirror may yet come back: note a choice made by hand
+                    # before the saved route is gone.
+                    if on_tv and sound_on_tv() and routed_by_hand():
+                        on_tv = False
                     handled = False
                     settle_audio()
-                if not streams and stopped_on_request(daemon):
+                # A mirror that just ended may yet turn out to have been dropped.
+                if not streams and not seen and stopped_on_request(daemon):
                     break
+                if now >= remember_at:
+                    remember_at = now + 30.0
+                    remember_receivers(found_receivers())
+                    remembered = True
+                elif not remembered:
+                    # A panel is often closed before the daemon settles: keep
+                    # what its first scan found, with what was remembered.
+                    found = found_receivers()
+                    if found:
+                        remember_receivers(with_remembered(found))
+                        remembered = True
             if time.monotonic() - last_mirror > idle_limit:
                 break
     finally:
@@ -617,6 +874,44 @@ def command_supervise(args):
         if daemon is not None:
             end_daemon(daemon)
     return OK
+
+
+def relay_log(log, drops):
+    """Pass the daemon's log on to the journal, noting when it drops a mirror
+    because the receiver lagged its queue. Its status never says why a mirror
+    ended, and one the receiver ended is another matter: someone there may
+    have taken the screen."""
+    for line in log:
+        with contextlib.suppress(OSError, ValueError):
+            sys.stderr.buffer.write(line)
+            sys.stderr.buffer.flush()
+        dropped = re.match(rb"[0-9/]+ [0-9:]+ \[daemon\] stream error for ([0-9A-Fa-f:.]+): .*backlog limit exceeded", line)
+        if dropped:
+            drops.put(dropped[1].decode())
+
+
+def resume(address):
+    """Mirror again to a receiver doubletake dropped. The daemon still holds the
+    screen choice, so nothing is asked. False when it is no longer the receiver
+    picked, or something else is mirrored."""
+    with lock():
+        status = ask({"cmd": "status"})
+        pick = picked_receiver()
+        if status is None or streams_of(status) or pick is None or pick["address"] != address:
+            return False
+        there = discovered_at(address, pick["device_id"], 0.0)
+        return bool(there) and (ask(connect_request(there)) or {}).get("ok") is True
+
+
+def give_up(address):
+    """End a resumed mirror whose receiver asks for a code: nobody may be at
+    the panel to answer, and the wait would keep the service up for good."""
+    with lock():
+        status = ask({"cmd": "status"}) or {}
+        if any(stream.get("device_ip") == address and stream.get("state") == "pin_required"
+               for stream in streams_of(status)):
+            forget_picked(address)
+            ask({"cmd": "disconnect", "target": address})
 
 
 def end_daemon(daemon):

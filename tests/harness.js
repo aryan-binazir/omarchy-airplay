@@ -33,6 +33,7 @@ function sandbox(t, { without = [] } = {}) {
   const log = dir("log")
   const bin = dir("bin")
   const config = dir("config")
+  const cache = dir("cache")
   for (const fake of fs.readdirSync(FAKES)) {
     if (!without.includes(fake)) fs.symlinkSync(path.join(FAKES, fake), path.join(bin, fake))
   }
@@ -48,6 +49,7 @@ function sandbox(t, { without = [] } = {}) {
     PATH: bin,
     XDG_RUNTIME_DIR: run,
     XDG_CONFIG_HOME: config,
+    XDG_CACHE_HOME: cache,
     FAKE_LOG: log,
     FAKE_DAEMON_STATE: daemonState,
     FAKE_PACTL_STATE: pactlState,
@@ -55,7 +57,9 @@ function sandbox(t, { without = [] } = {}) {
     FAKE_SPAWN: "1",
     OMARCHY_AIRPLAY_TICK: "0.05",
     OMARCHY_AIRPLAY_IDLE: "5",
-    OMARCHY_AIRPLAY_READY: "3"
+    OMARCHY_AIRPLAY_READY: "3",
+    OMARCHY_AIRPLAY_NOTICE: "0.5",
+    OMARCHY_AIRPLAY_CONFIRM: "0.6"
   }
   const socketPath = path.join(run, "omarchy-airplay", "daemon.sock")
   const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"))
@@ -78,6 +82,7 @@ function sandbox(t, { without = [] } = {}) {
 
   return {
     config,
+    cache,
     socketPath,
     alive,
     signal,
@@ -113,6 +118,18 @@ function sandbox(t, { without = [] } = {}) {
       fs.writeFileSync(daemonState, JSON.stringify(state))
     },
     daemon: () => readJson(daemonState),
+    // What `connect` leaves behind, for tests that fake a mirror in the daemon's state.
+    pick(address) {
+      fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(path.join(path.dirname(socketPath), "picked"), JSON.stringify({ address, device_id: "" }))
+    },
+    remembered() {
+      try { return readJson(path.join(cache, "omarchy-airplay", "receivers.json")) } catch (e) { return null }
+    },
+    remember(devices) {
+      fs.mkdirSync(path.join(cache, "omarchy-airplay"), { recursive: true })
+      fs.writeFileSync(path.join(cache, "omarchy-airplay", "receivers.json"), JSON.stringify(devices))
+    },
     setDaemon: (state) => fs.writeFileSync(daemonState, JSON.stringify(state)),
     sound: () => readJson(pactlState),
     setSound: (state) => fs.writeFileSync(pactlState, JSON.stringify(state)),

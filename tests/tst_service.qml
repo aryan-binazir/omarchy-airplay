@@ -103,8 +103,8 @@ TestCase {
   }
 
   function test_toggling_connects_an_idle_receiver_and_drops_any_other() {
-    service.toggleReceiver({ ip: tv, state: "idle" }, "61000-61010", "8000")
-    compare(action.runs, [["connect", tv, "61000-61010", "8000"]])
+    service.toggleReceiver({ ip: tv, id: "AA:BB", state: "idle" }, "61000-61010", "8000")
+    compare(action.runs, [["connect", tv, "61000-61010", "8000", "1000", "AA:BB"]])
     var live = ["discovering", "connecting", "pin_required", "streaming"]
     for (var i = 0; i < live.length; i++) service.toggleReceiver({ ip: "10.0.0." + (i + 1), state: live[i] })
     for (var n = 0; n < live.length; n++) completeAndAwaitNext()
@@ -124,7 +124,7 @@ TestCase {
     report([{ device: "Living Room", device_ip: tv, state: "streaming" }], [{ name: "Living Room", ip: tv }])
     compare(service.rows[0].state, "streaming")
     service.toggleReceiver(drawn, "61000-61010", "8000")
-    compare(action.runs, [["connect", tv, "61000-61010", "8000"]])
+    compare(action.runs, [["connect", tv, "61000-61010", "8000", "1000"]])
   }
 
   function test_status_probe_fills_the_panel_and_survives_an_unreadable_answer() {
@@ -161,14 +161,14 @@ TestCase {
     service.connectTo(tv, "61000-61010")
     service.disconnectFrom(tv)
     service.disconnectAll()
-    compare(action.runs, [["connect", tv, "61000-61010", "12000"]])
+    compare(action.runs, [["connect", tv, "61000-61010", "12000", "1000"]])
     compare(service.busyIp, tv)
     completeAndAwaitNext()
     compare(service.busyIp, tv)
     completeAndAwaitNext()
     action.complete(ok)
     compare(service.busyIp, "")
-    compare(action.runs, [["connect", tv, "61000-61010", "12000"], ["disconnect", tv], ["disconnect"]])
+    compare(action.runs, [["connect", tv, "61000-61010", "12000", "1000"], ["disconnect", tv], ["disconnect"]])
   }
 
   function test_at_most_eight_actions_wait_behind_the_running_one() {
@@ -211,20 +211,20 @@ TestCase {
     compare(service.error, "failed")
   }
 
-  function test_a_bitrate_from_the_panel_reaches_the_helper_and_sticks() {
-    service.watch("61000-61010", "0")
-    compare(action.runs, [["up", "61000-61010", "0"]])
+  function test_a_bitrate_and_latency_from_the_panel_reach_the_helper_and_stick() {
+    service.watch("61000-61010", "0", "250")
+    compare(action.runs, [["up", "61000-61010", "0", "250"]])
     action.complete(ok)
     service.connectTo(tv)
     tryVerify(function() { return action.runs.length === 2 }, 1000, "connect started")
-    compare(action.runs[1], ["connect", tv, "61000-61010", "0"])
+    compare(action.runs[1], ["connect", tv, "61000-61010", "0", "250"])
   }
 
   function test_daemon_runs_while_any_panel_is_open_and_stops_quietly() {
     service.watch("61000-61010")
     service.watch("61000-61010")
     compare(service.watchers, 2)
-    compare(action.runs, [["up", "61000-61010", "12000"]])
+    compare(action.runs, [["up", "61000-61010", "12000", "1000"]])
     completeAndAwaitNext('{"ok": false, "error": "port busy"}')
     compare(service.error, "port busy")
     action.complete(ok)
