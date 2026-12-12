@@ -80,6 +80,7 @@ function sandbox(t, { without = [] } = {}) {
 
   return {
     config,
+    cache,
     socketPath,
     alive,
     signal,

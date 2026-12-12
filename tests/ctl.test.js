@@ -90,9 +90,10 @@ test("up starts the daemon in a transient user unit and waits until it answers",
   assert.ok(started.includes("--collect"))
   assert.ok(started.includes("--unit=omarchy-airplay.service"))
   assert.ok(started.includes('--property=ExecStopPost="' + box.ctlPath + '" restore-audio'))
+  assert.ok(started.includes("--setenv=XDG_CACHE_HOME=" + box.cache))
   assert.deepEqual(started.slice(started.indexOf("--") + 1), [box.ctlPath, "supervise", PORTS, "12000", "1000"])
 
-  assert.deepEqual(box.daemonArgv(), ["-daemonize", "-socket", box.socketPath, "-port-range", PORTS, "-bitrate", "12000", "-target-latency-ms", "1000"])
+  assert.deepEqual(box.daemonArgv(), ["-daemonize", "-audio-source", "output", "-socket", box.socketPath, "-port-range", PORTS, "-bitrate", "12000", "-target-latency-ms", "1000"])
   assert.equal(box.ctl(["status"]).json.daemon, true)
 })
 
@@ -175,6 +176,19 @@ test("once the daemon has settled, only the receivers it lists are shown", async
   await box.startDaemon({ devices: [TV] })
   await new Promise((resolve) => setTimeout(resolve, 150))
   assert.deepEqual(box.ctl(["status"], "", { OMARCHY_AIRPLAY_SETTLE: "0.1" }).json.devices, [LISTED_TV])
+})
+
+test("connect names the receiver known at the address, so doubletake can refuse another that took it", async (t) => {
+  const box = sandbox(t)
+  box.remember([{ ...LISTED_TV, device_id: "AA:BB" }, { ...BEDROOM, device_id: "CC:DD" }])
+  await box.startDaemon({ devices: [{ ...TV, ip: "10.0.0.7", device_id: "EE:FF" }] })
+  const sent = () => box.calls("requests").filter((request) => request.cmd === "connect").pop()
+  assert.deepEqual(box.ctl(["connect", "10.0.0.9", PORTS]).json, { ok: true })
+  assert.deepEqual(sent(), { cmd: "connect", target: "10.0.0.9", device_id: "AA:BB" })
+  assert.deepEqual(box.ctl(["connect", "10.0.0.7", PORTS]).json, { ok: true })
+  assert.deepEqual(sent(), { cmd: "connect", target: "10.0.0.7", device_id: "EE:FF" })
+  assert.deepEqual(box.ctl(["connect", "10.0.0.5", PORTS]).json, { ok: true })
+  assert.deepEqual(sent(), { cmd: "connect", target: "10.0.0.5" })
 })
 
 test("remembered receivers are bounded and need an address literal", (t) => {

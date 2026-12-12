@@ -38,7 +38,7 @@ The widget is part of the Omarchy shell, so it is there after every login.
 - **Right click** stops mirroring.
 - The first time you mirror to an Apple TV it shows a 4-digit code; type it into the panel.
 - Each time you start mirroring, a screen-share picker asks what to share: a screen, a window or a region.
-- The TV plays about a second behind your screen, so a Wi-Fi stall does not end the mirror. If doubletake still drops it for falling behind, the widget starts it again by itself, on the same screen; after five drops in five minutes it leaves it stopped. A mirror the TV ends is left stopped.
+- The TV plays about a second behind your screen, so a Wi-Fi stall does not end the mirror. If doubletake still drops it for falling behind, the widget starts it again by itself, on the same screen; after starting it again five times in five minutes it leaves it stopped. A mirror the TV ends is left stopped.
 - The panel lists the receivers it found last time straight away, and corrects the list once the search has run.
 - While mirroring, sound plays on the TV only. When mirroring stops, sound goes back to the output you had before. If you pick another output while mirroring, that choice is kept.
 

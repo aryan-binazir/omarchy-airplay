@@ -244,6 +244,58 @@ test("a mirror the receiver ended, or one that was stopped, is not started again
   assert.deepEqual(connects(box), [])
 })
 
+test("a dropped mirror that was stopped before it could be started again stays stopped", async (t) => {
+  const box = await mirroringWithSound(t)
+  box.setDaemon({ streams: [] })
+  assert.deepEqual(box.ctl(["disconnect"]).json, { ok: true })
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await waitFor(routedTo(box, "speakers"), "sound to return")
+  await sleep(400)
+  assert.deepEqual(connects(box), [])
+
+  assert.deepEqual(box.ctl(["connect", "10.0.0.9", "60000-60010"]).json, { ok: true })
+  await sleep(300)
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await waitFor(mirrorIsBack(box, 2), "a mirror picked again to be resumed")
+})
+
+test("a log line about a receiver that was not being mirrored to starts nothing", async (t) => {
+  const box = start(t)
+  box.setDaemon({ ...mirrorTo({ has_audio: false }), log: FELL_BEHIND.replace("10.0.0.9", "10.0.0.66") })
+  await sleep(300)
+  box.setDaemon({ streams: [], log: "2026/12/12 10:10:16 [daemon] connected to stream error for 10.0.0.9: backlog limit exceeded" })
+  await sleep(500)
+  assert.deepEqual(connects(box), [])
+})
+
+test("an output picked by hand is kept when a dropped mirror comes back", async (t) => {
+  const box = await mirroringWithSound(t)
+  box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
+  await sleep(300)
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
+  await sleep(500)
+  assert.equal(box.sound().default, "headphones")
+  assert.equal(sinkOf(box, 5), 3)
+})
+
+test("a resumed mirror whose receiver asks for a code hands sound back", async (t) => {
+  const box = await mirroringWithSound(t)
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
+  box.setDaemon(mirrorTo({ state: "pin_required", has_audio: false }))
+  await waitFor(routedTo(box, "speakers"), "sound to return")
+})
+
+test("a panel closed before the service settled still leaves its receivers remembered", async (t) => {
+  const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "60" })
+  box.remember([{ name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", device_id: "CC:DD" }])
+  box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "AA:BB" }] })
+  assert.deepEqual(box.ctl(["down"]).json, { ok: true })
+  await waitFor(stopped(box), "the service to stop")
+  assert.deepEqual(box.remembered().map((device) => device.name), ["Living Room", "Bedroom"])
+})
+
 test("a mirror that keeps falling behind is given up on", async (t) => {
   const box = start(t)
   box.setDaemon(mirrorTo({ has_audio: false }))
@@ -263,5 +315,5 @@ test("a settled service remembers the receivers it found for next time", async (
   assert.equal(box.remembered(), null)
   box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", port: 7000 }, { name: "Host", ip: "tv.local" }] })
   await waitFor(() => box.remembered(), "the receivers to be remembered")
-  assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9" }])
+  assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "" }])
 })
