@@ -176,10 +176,11 @@ test("the service sleeps between checks instead of polling", async (t) => {
 test("while sound stays on the TV, each check asks the sound server one question", async (t) => {
   const box = await mirroringWithSound(t)
   await sleep(200)
-  const checksBefore = box.calls("requests").length
+  const statusChecks = () => box.calls("requests").filter((request) => request.cmd === "status").length
+  const checksBefore = statusChecks()
   const askedBefore = box.calls("pactl").length
   await sleep(600)
-  const checks = box.calls("requests").length - checksBefore
+  const checks = statusChecks() - checksBefore
   const asked = box.calls("pactl").length - askedBefore
   assert.ok(checks >= 5, "the service kept checking")
   assert.ok(asked >= checks - 1 && asked <= checks + 1, asked + " sound server calls for " + checks + " checks")
@@ -287,12 +288,12 @@ test("a resumed mirror whose receiver asks for a code hands sound back", async (
   await waitFor(routedTo(box, "speakers"), "sound to return")
 })
 
-test("a panel closed before the service settled still leaves its receivers remembered", async (t) => {
+test("a service that has not settled yet adds what its first scan found to the receivers remembered", async (t) => {
   const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "60" })
   box.remember([{ name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", device_id: "CC:DD" }])
+  await sleep(200)
   box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "AA:BB" }] })
-  assert.deepEqual(box.ctl(["down"]).json, { ok: true })
-  await waitFor(stopped(box), "the service to stop")
+  await waitFor(() => box.remembered().length === 2, "the first scan to be remembered")
   assert.deepEqual(box.remembered().map((device) => device.name), ["Living Room", "Bedroom"])
 })
 

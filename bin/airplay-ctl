@@ -774,6 +774,13 @@ def command_supervise(args):
                     remember_at = now + 30.0
                     remember_receivers(found_receivers())
                     remembered = True
+                elif not remembered:
+                    # A panel is often closed before the daemon settles: keep
+                    # what its first scan found, with what was remembered.
+                    found = found_receivers()
+                    if found:
+                        remember_receivers(with_remembered(found))
+                        remembered = True
             if time.monotonic() - last_mirror > idle_limit:
                 break
     finally:
@@ -781,9 +788,6 @@ def command_supervise(args):
         signal.signal(signal.SIGINT, signal.SIG_IGN)
         settle_audio()
         if daemon is not None:
-            # A panel closed before the daemon settled still found receivers.
-            if not remembered and daemon.poll() is None:
-                remember_receivers(with_remembered(found_receivers()))
             end_daemon(daemon)
     return OK
 
