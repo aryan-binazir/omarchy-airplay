@@ -103,8 +103,8 @@ TestCase {
   }
 
   function test_toggling_connects_an_idle_receiver_and_drops_any_other() {
-    service.toggleReceiver({ ip: tv, state: "idle" }, "61000-61010", "8000")
-    compare(action.runs, [["connect", tv, "61000-61010", "8000", "1000"]])
+    service.toggleReceiver({ ip: tv, id: "AA:BB", state: "idle" }, "61000-61010", "8000")
+    compare(action.runs, [["connect", tv, "61000-61010", "8000", "1000", "AA:BB"]])
     var live = ["discovering", "connecting", "pin_required", "streaming"]
     for (var i = 0; i < live.length; i++) service.toggleReceiver({ ip: "10.0.0." + (i + 1), state: live[i] })
     for (var n = 0; n < live.length; n++) completeAndAwaitNext()

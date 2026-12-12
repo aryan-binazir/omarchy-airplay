@@ -280,12 +280,43 @@ test("an output picked by hand is kept when a dropped mirror comes back", async 
   assert.equal(sinkOf(box, 5), 3)
 })
 
-test("a resumed mirror whose receiver asks for a code hands sound back", async (t) => {
+test("a resumed mirror whose receiver asks for a code is ended, and sound returns", async (t) => {
   const box = await mirroringWithSound(t)
   box.setDaemon({ streams: [], log: FELL_BEHIND })
   await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
   box.setDaemon(mirrorTo({ state: "pin_required", has_audio: false }))
   await waitFor(routedTo(box, "speakers"), "sound to return")
+  await waitFor(() => box.daemon().streams.length === 0, "the waiting receiver to be let go")
+})
+
+test("stopping another receiver does not keep a dropped mirror from coming back", async (t) => {
+  const box = start(t)
+  box.setDaemon(mirrorTo({ has_audio: false }))
+  assert.deepEqual(box.ctl(["disconnect", "10.0.0.8"]).json, { ok: true })
+  await sleep(300)
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
+})
+
+test("picking another receiver ends any claim of the one that dropped", async (t) => {
+  const box = start(t, { OMARCHY_AIRPLAY_NOTICE: "3" })
+  box.setDaemon(mirrorTo({ has_audio: false }))
+  await sleep(300)
+  box.setDaemon({ streams: [{ device: "Den", device_ip: "10.0.0.4", state: "streaming", has_audio: false }] })
+  await sleep(300)
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await sleep(500)
+  assert.deepEqual(connects(box), [])
+})
+
+test("an output picked by hand just before the drop is kept when the mirror comes back", async (t) => {
+  const box = await mirroringWithSound(t, { OMARCHY_AIRPLAY_TICK: "0.4", OMARCHY_AIRPLAY_NOTICE: "3" })
+  box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
+  await sleep(1500)
+  assert.equal(box.sound().default, "headphones")
+  assert.equal(sinkOf(box, 5), 3)
 })
 
 test("a service that has not settled yet adds what its first scan found to the receivers remembered", async (t) => {

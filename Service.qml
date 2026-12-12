@@ -122,16 +122,18 @@ Item {
     if (watchers === 0) enqueue(["down"], "", true)
   }
 
-  function connectTo(ip, ports, rate, lag) {
+  // The device id is the one the row was drawn with: by the time it is
+  // picked, another receiver may hold the address.
+  function connectTo(ip, ports, rate, lag, deviceId) {
     if (!Model.validTarget(ip)) return
     configure(ports, rate, lag)
     busyIp = ip
-    enqueue(["connect", ip, portRange, bitrate, latency])
+    enqueue(["connect", ip, portRange, bitrate, latency].concat(deviceId ? [String(deviceId)] : []))
   }
 
   function toggleReceiver(row, ports, rate, lag) {
     if (!row) return
-    if (row.state === "idle") connectTo(row.ip, ports, rate, lag)
+    if (row.state === "idle") connectTo(row.ip, ports, rate, lag, row.id)
     else disconnectFrom(row.ip)
   }
 

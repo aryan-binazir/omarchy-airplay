@@ -43,6 +43,11 @@ function validTarget(value) {
   return typeof value === "string" && (isIPv4(value) || isIPv6(value))
 }
 
+// A device id is passed back to the helper as an argument when its row is picked.
+function validDeviceId(value) {
+  return typeof value === "string" && /^[0-9A-Za-z:._-]{0,64}$/.test(value)
+}
+
 function list(value) {
   return Array.isArray(value) ? value.slice(0, MAX_ENTRIES * 4) : []
 }
@@ -60,7 +65,12 @@ function parseStatus(text) {
   for (var i = 0; i < rawDevices.length && devices.length < MAX_ENTRIES; i++) {
     var device = rawDevices[i]
     if (!device || typeof device !== "object" || !validTarget(device.ip)) continue
-    devices.push({ name: plainText(device.name, MAX_NAME), model: plainText(device.model, MAX_NAME), ip: device.ip })
+    devices.push({
+      name: plainText(device.name, MAX_NAME),
+      model: plainText(device.model, MAX_NAME),
+      ip: device.ip,
+      id: validDeviceId(device.id) ? device.id : ""
+    })
   }
 
   var streams = []
@@ -100,7 +110,7 @@ function rows(status) {
   for (var i = 0; i < streams.length; i++) {
     var stream = streams[i]
     if (byIp[stream.ip]) continue
-    var row = { ip: stream.ip, name: stream.name || stream.ip, model: "", state: stream.state, credentialKind: stream.credentialKind }
+    var row = { ip: stream.ip, name: stream.name || stream.ip, model: "", id: "", state: stream.state, credentialKind: stream.credentialKind }
     byIp[stream.ip] = row
     active.push(row)
   }
@@ -112,10 +122,11 @@ function rows(status) {
     var existing = byIp[device.ip]
     if (existing) {
       existing.model = device.model
+      existing.id = device.id
       if (existing.name === existing.ip && device.name !== "") existing.name = device.name
       continue
     }
-    var idleRow = { ip: device.ip, name: device.name || device.ip, model: device.model, state: "idle", credentialKind: "" }
+    var idleRow = { ip: device.ip, name: device.name || device.ip, model: device.model, id: device.id, state: "idle", credentialKind: "" }
     byIp[device.ip] = idleRow
     idle.push(idleRow)
   }

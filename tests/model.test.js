@@ -38,7 +38,7 @@ test("devices and streams are read from a running daemon", () => {
     streams: [{ device: "Living Room", device_ip: "192.168.1.20", state: "streaming", has_audio: true }]
   }))
   assert.equal(status.daemon, true)
-  assert.deepEqual(status.devices, [{ name: "Living Room", model: "AppleTV14,1", ip: "192.168.1.20" }])
+  assert.deepEqual(status.devices, [{ name: "Living Room", model: "AppleTV14,1", ip: "192.168.1.20", id: "" }])
   assert.deepEqual(status.streams, [{ name: "Living Room", ip: "192.168.1.20", state: "streaming", credentialKind: "" }])
 })
 
@@ -96,22 +96,22 @@ function running(devices, streams) {
 test("each receiver becomes a row, with the one being mirrored to first", () => {
   const rows = Model.rows(running(
     [
-      { name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7" },
-      { name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9" },
+      { name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", id: "CC:DD" },
+      { name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", id: "AA:BB" },
       { name: "Kitchen", model: "AudioAccessory5,1", ip: "10.0.0.3" }
     ],
     [{ device: "Living Room", device_ip: "10.0.0.9", state: "streaming" }]
   ))
   assert.deepEqual(rows, [
-    { ip: "10.0.0.9", name: "Living Room", model: "AppleTV14,1", state: "streaming", credentialKind: "" },
-    { ip: "10.0.0.7", name: "Bedroom", model: "AppleTV11,1", state: "idle", credentialKind: "" },
-    { ip: "10.0.0.3", name: "Kitchen", model: "AudioAccessory5,1", state: "idle", credentialKind: "" }
+    { ip: "10.0.0.9", name: "Living Room", model: "AppleTV14,1", id: "AA:BB", state: "streaming", credentialKind: "" },
+    { ip: "10.0.0.7", name: "Bedroom", model: "AppleTV11,1", id: "CC:DD", state: "idle", credentialKind: "" },
+    { ip: "10.0.0.3", name: "Kitchen", model: "AudioAccessory5,1", id: "", state: "idle", credentialKind: "" }
   ])
 })
 
 test("a stream to a receiver discovery no longer lists still gets a row", () => {
   const rows = Model.rows(running([], [{ device: "Den", device_ip: "10.0.0.4", state: "connecting" }]))
-  assert.deepEqual(rows, [{ ip: "10.0.0.4", name: "Den", model: "", state: "connecting", credentialKind: "" }])
+  assert.deepEqual(rows, [{ ip: "10.0.0.4", name: "Den", model: "", id: "", state: "connecting", credentialKind: "" }])
 })
 
 test("a receiver waiting for a code says which kind", () => {
@@ -126,6 +126,11 @@ test("a receiver waiting for a code says which kind", () => {
 test("a receiver without a name is shown by its address, and listed once", () => {
   const rows = Model.rows(running([{ name: "", ip: "10.0.0.4" }, { name: "dup", ip: "10.0.0.4" }], []))
   assert.deepEqual(rows.map((row) => row.name), ["10.0.0.4"])
+})
+
+test("a device id that could not be passed back to the helper is dropped", () => {
+  const status = running([{ name: "TV", ip: "10.0.0.9", id: "--pair; reboot" }, { name: "Den", ip: "10.0.0.4", id: "AA:BB" }], [])
+  assert.deepEqual(status.devices.map((device) => device.id), ["", "AA:BB"])
 })
 
 test("an on-screen code is exactly four digits", () => {

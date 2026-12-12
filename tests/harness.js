@@ -57,7 +57,8 @@ function sandbox(t, { without = [] } = {}) {
     FAKE_SPAWN: "1",
     OMARCHY_AIRPLAY_TICK: "0.05",
     OMARCHY_AIRPLAY_IDLE: "5",
-    OMARCHY_AIRPLAY_READY: "3"
+    OMARCHY_AIRPLAY_READY: "3",
+    OMARCHY_AIRPLAY_NOTICE: "0.5"
   }
   const socketPath = path.join(run, "omarchy-airplay", "daemon.sock")
   const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"))

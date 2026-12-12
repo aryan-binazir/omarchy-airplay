@@ -34,7 +34,6 @@ DEFAULT_LATENCY = "1000"
 # A mirror doubletake dropped is started again, but not one that keeps falling.
 RESUME_LIMIT = 5
 RESUME_WINDOW = 300.0
-DROP_NOTICE = 5.0
 SELF = os.path.abspath(__file__)
 
 MAX_REPLY = 1 << 20
@@ -72,8 +71,8 @@ def socket_path():
 
 
 def stopped_path():
-    """Present from a disconnect until the next connect: a mirror the user
-    stopped is not started again."""
+    """Present from a disconnect until the next connect, holding the address
+    stopped or nothing for all: a mirror the user stopped is not started again."""
     return os.path.join(runtime_dir(), "stopped")
 
 
@@ -227,17 +226,15 @@ def with_remembered(found):
     return (found + [device for device in remembered_receivers() if device["ip"] not in known])[:MAX_ENTRIES]
 
 
-def device_id_at(address):
-    """The receiver known at this address. Naming it has doubletake refuse a
-    paired receiver's address once another device holds it."""
-    for device in with_remembered(found_receivers()):
-        if device["ip"] == address:
-            return device["device_id"]
-    return ""
+def device_id(text):
+    if not re.fullmatch(r"[0-9A-Za-z:._-]{0,%d}" % MAX_DEVICE_ID, text):
+        return None
+    return text
 
 
 def listed(devices):
-    return [{"name": device["name"], "model": device["model"], "ip": device["ip"]} for device in devices]
+    return [{"name": device["name"], "model": device["model"], "ip": device["ip"], "id": device["device_id"]}
+            for device in devices]
 
 
 def remembered_receivers():
@@ -403,17 +400,22 @@ def command_answer(args):
 
 
 def command_connect(args):
-    """`connect <address> <port range> [bitrate] [latency]` mirrors to a receiver, asking which screen to share."""
+    """`connect <address> <port range> [bitrate] [latency] [device id]` mirrors to
+    a receiver, asking which screen to share. The device id is the one the
+    row picked was listed with: a receiver's address can pass to another."""
     # A Service.qml from before `answer` can still be running while an update
     # replaces this file.
     if len(args) == 2 and args[1] == "--credential-stdin":
         return command_answer(args[:1])
     if len(args) < 2:
-        return fail("usage: airplay-ctl connect <address> <port range> [bitrate] [latency]")
+        return fail("usage: airplay-ctl connect <address> <port range> [bitrate] [latency] [device id]")
     address = receiver(args[0])
     if address is None:
         return fail("a receiver is named by its IP address")
-    options, refusal = daemon_options(args[1:])
+    picked = device_id(args[4]) if len(args) > 4 else ""
+    if picked is None:
+        return fail("that device id cannot be used")
+    options, refusal = daemon_options(args[1:4])
     if refusal:
         return refusal
 
@@ -422,6 +424,11 @@ def command_connect(args):
         streams = streams_of(status) if status is not None else []
         if any(stream.get("device_ip") == address for stream in streams):
             return OK
+        # Named, doubletake refuses a paired receiver's address once another
+        # device holds it; discovery may already know as much.
+        if picked and any(device["ip"] == address and device["device_id"] not in ("", picked)
+                          for device in found_receivers()):
+            return fail("another receiver is at that address now; pick it again")
         # A daemon that already shared a screen would share it again without
         # asking, so it is restarted without that choice.
         if screen_choice_saved():
@@ -440,9 +447,8 @@ def command_connect(args):
         with contextlib.suppress(OSError):
             os.unlink(stopped_path())
         request = {"cmd": "connect", "target": address}
-        device_id = device_id_at(address)
-        if device_id:
-            request["device_id"] = device_id
+        if picked:
+            request["device_id"] = picked
         return answered(ask(request))
 
 
@@ -457,7 +463,8 @@ def command_disconnect(args):
 
     with lock():
         with contextlib.suppress(OSError):
-            open(stopped_path(), "w").close()
+            with open(stopped_path(), "w") as marker:
+                marker.write(address or "")
         status = ask({"cmd": "status"})
         if status is None:
             return OK
@@ -568,9 +575,15 @@ def audio_lock():
         yield
 
 
-def audio_engaged():
+def routed_by_hand():
+    """Whether sound is off the TV's output by someone's choice: the saved
+    route is gone, or that output is still there and no longer the default."""
     with audio_lock():
-        return load_audio_state() is not None
+        state = load_audio_state()
+        if state is None:
+            return True
+        outputs = sound_outputs()
+        return outputs is not None and state["mirror"] in outputs[0] and outputs[1] != state["mirror"]
 
 
 def load_audio_state():
@@ -706,7 +719,7 @@ def command_supervise(args):
         remember_at = last_mirror + settle_time()
         remembered = False
         handled = False
-        streaming = set()
+        notice = seconds("OMARCHY_AIRPLAY_NOTICE", 3.0)
         seen = {}
         fallen = {}
         resumes = []
@@ -729,7 +742,6 @@ def command_supervise(args):
                 present = {stream.get("device_ip") for stream in streams} - {None}
                 in_state = lambda state: {stream.get("device_ip") for stream in streams
                                           if stream.get("state") == state} & present
-                just_ended = streaming - present
                 streaming = in_state("streaming")
                 # A drop is logged around the moment the mirror leaves the
                 # status. Only a receiver seen mirrored within those few
@@ -737,8 +749,10 @@ def command_supervise(args):
                 while not drops.empty():
                     fallen[drops.get()] = now
                 seen.update((address, now) for address in streaming)
-                seen = {address: moment for address, moment in seen.items() if now - moment <= DROP_NOTICE}
-                fallen = {address: moment for address, moment in fallen.items() if now - moment <= DROP_NOTICE}
+                # Picking another receiver ends any claim of the one before.
+                recent = lambda noted: {address: moment for address, moment in noted.items()
+                                        if now - moment <= notice and (not present or address in present)}
+                seen, fallen = recent(seen), recent(fallen)
                 dropped = [address for address in fallen if address in seen and address not in present]
                 for address in dropped:
                     del fallen[address]
@@ -748,8 +762,9 @@ def command_supervise(args):
                     resuming = dropped[0]
                     last_mirror = now
                     continue
-                # A receiver that asks for a code goes back to the panel.
                 if resuming not in streaming | in_state("connecting"):
+                    if resuming in in_state("pin_required"):
+                        give_up(resuming)
                     resuming = None
                 if any(stream.get("state") == "streaming" and stream.get("has_audio") is True for stream in streams):
                     if resuming is not None and resuming in streaming:
@@ -757,9 +772,9 @@ def command_supervise(args):
                         # Sound was left on the TV across the gap. Unless
                         # another output was picked by hand, route it afresh:
                         # doubletake may have made a new output.
-                        if audio_engaged():
-                            settle_audio()
-                            handled = False
+                        by_hand = routed_by_hand()
+                        settle_audio()
+                        handled = by_hand
                     if handled:
                         settle_audio(mirroring=True)
                     else:
@@ -768,7 +783,7 @@ def command_supervise(args):
                     handled = False
                     settle_audio()
                 # A mirror that just ended may yet turn out to have been dropped.
-                if not streams and not just_ended and stopped_on_request(daemon):
+                if not streams and not seen and stopped_on_request(daemon):
                     break
                 if now >= remember_at:
                     remember_at = now + 30.0
@@ -812,9 +827,24 @@ def resume(address):
     meanwhile or something else is mirrored."""
     with lock():
         status = ask({"cmd": "status"})
-        if status is None or streams_of(status) or os.path.exists(stopped_path()):
+        if status is None or streams_of(status) or stopped(address):
             return False
         return (ask({"cmd": "connect", "target": address}) or {}).get("ok") is True
+
+
+def stopped(address):
+    try:
+        with open(stopped_path()) as marker:
+            return marker.read(MAX_ADDRESS + 1) in ("", address)
+    except OSError:
+        return False
+
+
+def give_up(address):
+    """End a resumed mirror whose receiver asks for a code: nobody may be at
+    the panel to answer, and the wait would keep the service up for good."""
+    with lock():
+        ask({"cmd": "disconnect", "target": address})
 
 
 def end_daemon(daemon):
