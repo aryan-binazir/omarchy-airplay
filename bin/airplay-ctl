@@ -70,10 +70,28 @@ def socket_path():
     return os.path.join(runtime_dir(), "daemon.sock")
 
 
-def stopped_path():
-    """Present from a disconnect until the next connect, holding the address
-    stopped or nothing for all: a mirror the user stopped is not started again."""
-    return os.path.join(runtime_dir(), "stopped")
+def picked_path():
+    """The receiver last picked, from its connect until it is stopped. Only
+    that one is started again after a drop."""
+    return os.path.join(runtime_dir(), "picked")
+
+
+def picked_receiver():
+    try:
+        with open(picked_path()) as handle:
+            pick = json.load(handle)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(pick, dict) or not isinstance(pick.get("address"), str):
+        return None
+    return {"address": pick["address"], "device_id": text(pick.get("device_id"), MAX_DEVICE_ID)}
+
+
+def forget_picked(address=None):
+    pick = picked_receiver()
+    if address is None or pick is None or pick["address"] == address:
+        with contextlib.suppress(OSError):
+            os.unlink(picked_path())
 
 
 def stop_request_path():
@@ -424,11 +442,19 @@ def command_connect(args):
         streams = streams_of(status) if status is not None else []
         if any(stream.get("device_ip") == address for stream in streams):
             return OK
-        # Named, doubletake refuses a paired receiver's address once another
-        # device holds it; discovery may already know as much.
-        if picked and any(device["ip"] == address and device["device_id"] not in ("", picked)
-                          for device in found_receivers()):
-            return fail("another receiver is at that address now; pick it again")
+        # A remembered row may be picked before discovery has run, and its
+        # address may since have passed to another receiver. Nothing mirrored
+        # is touched until discovery lists the receiver picked there.
+        if picked:
+            if status is None:
+                started = start_service(options)
+                if started.get("ok") is not True:
+                    return started
+            there = discovered_at(address, picked, 0.0 if daemon_settled() else seconds("OMARCHY_AIRPLAY_CONFIRM", 8.0))
+            if there is None:
+                return fail("that receiver was not found; pick it again")
+            if not there:
+                return fail("another receiver is at that address now; pick it again")
         # A daemon that already shared a screen would share it again without
         # asking, so it is restarted without that choice.
         if screen_choice_saved():
@@ -445,11 +471,30 @@ def command_connect(args):
             if isinstance(other, str) and other:
                 ask({"cmd": "disconnect", "target": other})
         with contextlib.suppress(OSError):
-            os.unlink(stopped_path())
-        request = {"cmd": "connect", "target": address}
-        if picked:
-            request["device_id"] = picked
-        return answered(ask(request))
+            with open(picked_path(), "w") as handle:
+                json.dump({"address": address, "device_id": picked}, handle)
+        return answered(ask(connect_request(address, picked)))
+
+
+def connect_request(address, named):
+    """Named, doubletake refuses a paired receiver's address once another device holds it."""
+    request = {"cmd": "connect", "target": address}
+    if named:
+        request["device_id"] = named
+    return request
+
+
+def discovered_at(address, named, patience):
+    """Whether discovery lists the receiver named at this address: False when
+    it lists another there, None when it lists none there within the patience."""
+    deadline = time.monotonic() + patience
+    while True:
+        for device in found_receivers():
+            if device["ip"] == address:
+                return device["device_id"] in ("", named)
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.2)
 
 
 def command_disconnect(args):
@@ -462,9 +507,7 @@ def command_disconnect(args):
             return fail("a receiver is named by its IP address")
 
     with lock():
-        with contextlib.suppress(OSError):
-            with open(stopped_path(), "w") as marker:
-                marker.write(address or "")
+        forget_picked(address)
         status = ask({"cmd": "status"})
         if status is None:
             return OK
@@ -575,15 +618,23 @@ def audio_lock():
         yield
 
 
+def sound_on_tv():
+    """Whether sound is on the TV by this service's doing."""
+    with audio_lock():
+        return load_audio_state() is not None
+
+
 def routed_by_hand():
-    """Whether sound is off the TV's output by someone's choice: the saved
-    route is gone, or that output is still there and no longer the default."""
+    """Whether, with sound sent to the TV, someone has since picked another
+    output: the default is neither the TV's output nor, if that output is
+    gone, the one the sound server would fall back to."""
     with audio_lock():
         state = load_audio_state()
-        if state is None:
-            return True
         outputs = sound_outputs()
-        return outputs is not None and state["mirror"] in outputs[0] and outputs[1] != state["mirror"]
+        if state is None or outputs is None:
+            return False
+        by_name, default = outputs
+        return default != state["mirror"] and (state["mirror"] in by_name or default != state["previous"])
 
 
 def load_audio_state():
@@ -719,6 +770,7 @@ def command_supervise(args):
         remember_at = last_mirror + settle_time()
         remembered = False
         handled = False
+        on_tv = False
         notice = seconds("OMARCHY_AIRPLAY_NOTICE", 3.0)
         seen = {}
         fallen = {}
@@ -772,13 +824,14 @@ def command_supervise(args):
                         # Sound was left on the TV across the gap. Unless
                         # another output was picked by hand, route it afresh:
                         # doubletake may have made a new output.
-                        by_hand = routed_by_hand()
+                        by_hand = not on_tv or routed_by_hand()
                         settle_audio()
                         handled = by_hand
                     if handled:
                         settle_audio(mirroring=True)
                     else:
                         handled = engage_audio()
+                    on_tv = handled and sound_on_tv()
                 elif resuming is None:
                     handled = False
                     settle_audio()
@@ -823,28 +876,25 @@ def relay_log(log, drops):
 
 def resume(address):
     """Mirror again to a receiver doubletake dropped. The daemon still holds the
-    screen choice, so nothing is asked. False when the mirror was stopped
-    meanwhile or something else is mirrored."""
+    screen choice, so nothing is asked. False when it is no longer the receiver
+    picked, or something else is mirrored."""
     with lock():
         status = ask({"cmd": "status"})
-        if status is None or streams_of(status) or stopped(address):
+        pick = picked_receiver()
+        if status is None or streams_of(status) or pick is None or pick["address"] != address:
             return False
-        return (ask({"cmd": "connect", "target": address}) or {}).get("ok") is True
-
-
-def stopped(address):
-    try:
-        with open(stopped_path()) as marker:
-            return marker.read(MAX_ADDRESS + 1) in ("", address)
-    except OSError:
-        return False
+        return (ask(connect_request(address, pick["device_id"])) or {}).get("ok") is True
 
 
 def give_up(address):
     """End a resumed mirror whose receiver asks for a code: nobody may be at
     the panel to answer, and the wait would keep the service up for good."""
     with lock():
-        ask({"cmd": "disconnect", "target": address})
+        status = ask({"cmd": "status"}) or {}
+        if any(stream.get("device_ip") == address and stream.get("state") == "pin_required"
+               for stream in streams_of(status)):
+            forget_picked(address)
+            ask({"cmd": "disconnect", "target": address})
 
 
 def end_daemon(daemon):

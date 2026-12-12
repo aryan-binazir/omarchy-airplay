@@ -58,7 +58,8 @@ function sandbox(t, { without = [] } = {}) {
     OMARCHY_AIRPLAY_TICK: "0.05",
     OMARCHY_AIRPLAY_IDLE: "5",
     OMARCHY_AIRPLAY_READY: "3",
-    OMARCHY_AIRPLAY_NOTICE: "0.5"
+    OMARCHY_AIRPLAY_NOTICE: "0.5",
+    OMARCHY_AIRPLAY_CONFIRM: "0.6"
   }
   const socketPath = path.join(run, "omarchy-airplay", "daemon.sock")
   const readJson = (file) => JSON.parse(fs.readFileSync(file, "utf8"))
@@ -117,6 +118,11 @@ function sandbox(t, { without = [] } = {}) {
       fs.writeFileSync(daemonState, JSON.stringify(state))
     },
     daemon: () => readJson(daemonState),
+    // What `connect` leaves behind, for tests that fake a mirror in the daemon's state.
+    pick(address) {
+      fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 })
+      fs.writeFileSync(path.join(path.dirname(socketPath), "picked"), JSON.stringify({ address, device_id: "" }))
+    },
     remembered() {
       try { return readJson(path.join(cache, "omarchy-airplay", "receivers.json")) } catch (e) { return null }
     },

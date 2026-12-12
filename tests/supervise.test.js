@@ -19,6 +19,7 @@ function start(t, env = {}) {
   const box = sandbox(t)
   box.setSound({ default: "speakers", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(1), tuning] })
   assert.deepEqual(box.ctl(["up"], "", env).json, { ok: true })
+  box.pick("10.0.0.9")
   return box
 }
 
@@ -302,8 +303,19 @@ test("picking another receiver ends any claim of the one that dropped", async (t
   const box = start(t, { OMARCHY_AIRPLAY_NOTICE: "3" })
   box.setDaemon(mirrorTo({ has_audio: false }))
   await sleep(300)
-  box.setDaemon({ streams: [{ device: "Den", device_ip: "10.0.0.4", state: "streaming", has_audio: false }] })
+  box.pick("10.0.0.4")
+  box.setDaemon({ streams: [], log: FELL_BEHIND })
+  await sleep(500)
+  assert.deepEqual(connects(box), [])
+})
+
+test("a dropped mirror stays stopped when another receiver is stopped after it", async (t) => {
+  const box = start(t)
+  box.setDaemon(mirrorTo({ has_audio: false }))
   await sleep(300)
+  box.setDaemon({ streams: [] })
+  assert.deepEqual(box.ctl(["disconnect", "10.0.0.9"]).json, { ok: true })
+  assert.deepEqual(box.ctl(["disconnect", "10.0.0.8"]).json, { ok: true })
   box.setDaemon({ streams: [], log: FELL_BEHIND })
   await sleep(500)
   assert.deepEqual(connects(box), [])

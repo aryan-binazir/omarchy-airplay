@@ -179,9 +179,9 @@ test("once the daemon has settled, only the receivers it lists are shown", async
   assert.deepEqual(box.ctl(["status"], "", { OMARCHY_AIRPLAY_SETTLE: "0.1" }).json.devices, [LISTED_TV])
 })
 
-test("connect names the receiver its row was listed as, and refuses once discovery finds another at the address", async (t) => {
+test("connect names the receiver its row was listed as, and refuses unless discovery lists it at the address", async (t) => {
   const box = sandbox(t)
-  await box.startDaemon({ devices: [{ ...TV, ip: "10.0.0.7", device_id: "EE:FF" }] })
+  await box.startDaemon({ devices: [TV, { ...TV, ip: "10.0.0.7", device_id: "EE:FF" }] })
   const sent = () => box.calls("requests").filter((request) => request.cmd === "connect")
   assert.deepEqual(box.ctl(["connect", "10.0.0.9", PORTS, "8000", "1000", "AA:BB"]).json, { ok: true })
   assert.deepEqual(sent(), [{ cmd: "connect", target: "10.0.0.9", device_id: "AA:BB" }])
@@ -190,7 +190,17 @@ test("connect names the receiver its row was listed as, and refuses once discove
   assert.equal(moved.json.ok, false)
   assert.match(moved.json.error, /another receiver/)
   assert.equal(box.ctl(["connect", "10.0.0.7", PORTS, "8000", "1000", "--pair"]).json.ok, false)
+  assert.match(box.ctl(["connect", "10.0.0.5", PORTS, "8000", "1000", "CC:DD"]).json.error, /not found/)
   assert.equal(sent().length, 1)
+  assert.deepEqual(box.daemon().streams.map((stream) => stream.device_ip), ["10.0.0.9"])
+})
+
+test("a remembered row picked before discovery has run waits for discovery to list it", async (t) => {
+  const box = sandbox(t)
+  await box.startDaemon()
+  setTimeout(() => box.setDaemon({ devices: [TV] }), 250)
+  const result = await box.ctlKeepingStdinOpen(["connect", "10.0.0.9", PORTS, "8000", "1000", "AA:BB"], "")
+  assert.deepEqual(result.json, { ok: true })
   assert.deepEqual(box.daemon().streams.map((stream) => stream.device_ip), ["10.0.0.9"])
 })
 
