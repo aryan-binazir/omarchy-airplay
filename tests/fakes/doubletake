@@ -49,7 +49,9 @@ def respond(request):
         elif existing:
             return {"ok": False, "error": "already connected or connecting to " + target}
         else:
-            streams.append({"device": "Receiver " + target, "device_ip": target, "state": "streaming", "has_audio": True})
+            # A test's state may say how a new mirror starts out, e.g. still connecting.
+            streams.append({"device": "Receiver " + target, "device_ip": target, "state": "streaming", "has_audio": True,
+                            **state.get("connect_as", {})})
         save(state)
         return {"ok": True, "state": "connecting"}
     if command == "disconnect":
