@@ -12,7 +12,9 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function waitFor(check, what, timeoutMs = 5000) {
+// The timeout only bounds a failure: it is long so that a loaded machine,
+// where one check can stall for seconds, does not turn slow into failed.
+async function waitFor(check, what, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = check()
@@ -58,7 +60,9 @@ function sandbox(t, { without = [] } = {}) {
     OMARCHY_AIRPLAY_TICK: "0.05",
     OMARCHY_AIRPLAY_IDLE: "5",
     OMARCHY_AIRPLAY_READY: "3",
-    OMARCHY_AIRPLAY_NOTICE: "0.5",
+    // A dropped mirror is resumed only if the service saw it streaming within
+    // this window. A short one loses to a stalled check on a loaded machine.
+    OMARCHY_AIRPLAY_NOTICE: "60",
     OMARCHY_AIRPLAY_CONFIRM: "0.6"
   }
   const socketPath = path.join(run, "omarchy-airplay", "daemon.sock")
@@ -130,7 +134,11 @@ function sandbox(t, { without = [] } = {}) {
       fs.mkdirSync(path.join(cache, "omarchy-airplay"), { recursive: true })
       fs.writeFileSync(path.join(cache, "omarchy-airplay", "receivers.json"), JSON.stringify(devices))
     },
-    setDaemon: (state) => fs.writeFileSync(daemonState, JSON.stringify(state)),
+    // Renamed into place, so the daemon never reads a half-written state as an empty one.
+    setDaemon(state) {
+      fs.writeFileSync(daemonState + ".new", JSON.stringify(state))
+      fs.renameSync(daemonState + ".new", daemonState)
+    },
     sound: () => readJson(pactlState),
     setSound: (state) => fs.writeFileSync(pactlState, JSON.stringify(state)),
     setActiveUnits: (units) => fs.writeFileSync(activeUnits, units.join("\n")),
@@ -140,6 +148,18 @@ function sandbox(t, { without = [] } = {}) {
       } catch (e) {
         return []
       }
+    },
+    statusChecks() {
+      return this.calls("requests").filter((request) => request.cmd === "status").length
+    },
+    // Resolves once the service has acted on the daemon's and the sound
+    // server's state as they are now. One check asks for the status at most
+    // twice, so of five requests the first two may predate that state, the
+    // next two belong to a check that saw it, and the fifth shows that check
+    // is over. Pass a count to wait for that many requests instead.
+    async checked(count = 5) {
+      const target = this.statusChecks() + count
+      await waitFor(() => this.statusChecks() >= target, "the service to check on the daemon")
     },
     daemonArgv: () => readJson(path.join(log, "doubletake.argv"))
   }
