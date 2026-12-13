@@ -820,6 +820,8 @@ def command_supervise(args):
         fallen = {}
         resumes = []
         resuming = None
+        resume_wait = seconds("OMARCHY_AIRPLAY_RESUME_WAIT", 30.0)
+        resume_by = 0.0
         while True:
             # A timed wait polls the child every few milliseconds; a plain sleep
             # wakes once per tick.
@@ -856,15 +858,21 @@ def command_supervise(args):
                 if dropped and len(resumes) < RESUME_LIMIT and resume(dropped[0]):
                     resumes.append(now)
                     resuming = dropped[0]
+                    resume_by = now + resume_wait
                     last_mirror = now
                     continue
-                if resuming not in streaming | in_state("connecting"):
-                    if resuming in in_state("pin_required"):
-                        give_up(resuming)
+                resumed = resuming is not None and resuming in streaming
+                if resumed:
                     resuming = None
-                if any(stream.get("state") == "streaming" and stream.get("has_audio") is True for stream in streams):
-                    if resuming is not None and resuming in streaming:
+                elif resuming is not None:
+                    connecting = in_state("connecting")
+                    if resuming in in_state("pin_required") or (resuming in connecting and now >= resume_by):
+                        give_up(resuming)
                         resuming = None
+                    elif resuming not in connecting:
+                        resuming = None
+                if any(stream.get("state") == "streaming" and stream.get("has_audio") is True for stream in streams):
+                    if resumed:
                         # Sound was left on the TV across the gap. Unless
                         # another output was picked by hand, route it afresh:
                         # doubletake may have made a new output.
@@ -925,9 +933,8 @@ def relay_log(log, drops):
 
 
 def resume(address):
-    """Mirror again to a receiver doubletake dropped. The daemon still holds the
-    screen choice, so nothing is asked. False when it is no longer the receiver
-    picked, or something else is mirrored."""
+    """Mirror again to a receiver doubletake dropped. False when it is no longer
+    the receiver picked, or something else is mirrored."""
     with lock():
         status = ask({"cmd": "status"})
         pick = picked_receiver()
@@ -938,11 +945,13 @@ def resume(address):
 
 
 def give_up(address):
-    """End a resumed mirror whose receiver asks for a code: nobody may be at
-    the panel to answer, and the wait would keep the service up for good."""
+    """End a resumed mirror that waits on someone: its receiver asks for a code,
+    or it has not started in time, as when the screen has to be picked again.
+    Nobody may be there to answer, and the wait would keep sound on the TV and
+    the service up for good."""
     with lock():
         status = ask({"cmd": "status"}) or {}
-        if any(stream.get("device_ip") == address and stream.get("state") == "pin_required"
+        if any(stream.get("device_ip") == address and stream.get("state") in ("pin_required", "connecting")
                for stream in streams_of(status)):
             forget_picked(address)
             ask({"cmd": "disconnect", "target": address})

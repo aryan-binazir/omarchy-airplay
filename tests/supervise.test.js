@@ -371,3 +371,47 @@ test("a settled service remembers the receivers it found for next time", async (
   await waitFor(() => box.remembered(), "the receivers to be remembered")
   assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "", port: 7000, screen: true }])
 })
+
+// A resumed mirror that does not come back whole. The drop is given the shipped
+// time to be noticed, so a loaded machine does not miss it.
+const NOTICED = { OMARCHY_AIRPLAY_NOTICE: "3" }
+const droppedThenResumedAs = async (box, connectAs) => {
+  box.setDaemon({ streams: [], log: FELL_BEHIND, connect_as: connectAs })
+  await waitFor(mirrorIsBack(box, 1), "the mirror to be started again")
+}
+
+test("a resumed mirror that never starts streaming is ended, sound returns, and the service idles out", async (t) => {
+  const box = await mirroringWithSound(t, { ...NOTICED, OMARCHY_AIRPLAY_RESUME_WAIT: "0.5", OMARCHY_AIRPLAY_IDLE: "1.5" })
+  await droppedThenResumedAs(box, { state: "connecting", has_audio: false })
+  await waitFor(routedTo(box, "speakers"), "sound to return")
+  await waitFor(() => sinkOf(box, 5) === 1, "the browser to return")
+  await waitFor(() => box.daemon().streams.length === 0, "the stuck mirror to be let go")
+  await waitFor(stopped(box), "the service to stop itself")
+  assert.equal(connects(box).length, 1)
+})
+
+test("a resumed mirror still connecting is given time to start, with sound left on the TV", async (t) => {
+  const box = await mirroringWithSound(t, { ...NOTICED, OMARCHY_AIRPLAY_RESUME_WAIT: "30" })
+  await droppedThenResumedAs(box, { state: "connecting", has_audio: false })
+  await sleep(500)
+  assert.equal(box.sound().default, "doubletake")
+  assert.equal(box.daemon().streams.length, 1)
+})
+
+test("a resumed mirror that comes back without audio returns sound to the previous output", async (t) => {
+  const box = await mirroringWithSound(t, NOTICED)
+  await droppedThenResumedAs(box, { has_audio: false })
+  await waitFor(routedTo(box, "speakers"), "sound to return")
+  await waitFor(() => sinkOf(box, 5) === 1, "the browser to return")
+  assert.equal(box.daemon().streams.length, 1)
+})
+
+test("an output picked by hand is kept when a dropped mirror comes back without audio", async (t) => {
+  const box = await mirroringWithSound(t, NOTICED)
+  box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
+  await sleep(300)
+  await droppedThenResumedAs(box, { has_audio: false })
+  await sleep(500)
+  assert.equal(box.sound().default, "headphones")
+  assert.equal(sinkOf(box, 5), 3)
+})
