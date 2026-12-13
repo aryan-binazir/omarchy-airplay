@@ -299,7 +299,7 @@ test("a resumed mirror whose receiver asks for a code is ended, and sound return
   const box = await mirroringWithSound(t)
   // The receiver asks as soon as the mirror is started again: were the code
   // asked for by a later change of state, the service might first see it streaming.
-  box.setDaemon({ streams: [], log: FELL_BEHIND, connects: { state: "pin_required", has_audio: false } })
+  box.setDaemon({ streams: [], log: FELL_BEHIND, connect_as: { state: "pin_required", has_audio: false } })
   await waitFor(() => connects(box).length === 1, "the mirror to be started again")
   await waitFor(routedTo(box, "speakers"), "sound to return")
   await waitFor(() => box.calls("requests").some((request) => request.cmd === "disconnect"), "the waiting receiver to be let go")
