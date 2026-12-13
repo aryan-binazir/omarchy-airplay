@@ -400,10 +400,35 @@ test("a resumed mirror still connecting is given time to start, with sound left 
 
 test("a resumed mirror that comes back without audio returns sound to the previous output", async (t) => {
   const box = await mirroringWithSound(t, NOTICED)
-  await droppedThenResumedAs(box, { has_audio: false })
+  await droppedThenResumedAs(box, { state: "connecting", has_audio: false })
+  await sleep(300)
+  assert.equal(box.sound().default, "doubletake")
+  box.setDaemon(mirrorTo({ has_audio: false }))
   await waitFor(routedTo(box, "speakers"), "sound to return")
   await waitFor(() => sinkOf(box, 5) === 1, "the browser to return")
   assert.equal(box.daemon().streams.length, 1)
+})
+
+test("a receiver picked again by hand is not ended by the wait of the resume before it", async (t) => {
+  // Checks are slow enough for the stop and the new pick to fall between two of them.
+  const box = await mirroringWithSound(t, { ...NOTICED, OMARCHY_AIRPLAY_TICK: "0.8", OMARCHY_AIRPLAY_RESUME_WAIT: "1" })
+  await droppedThenResumedAs(box, { state: "connecting", has_audio: false })
+  assert.deepEqual(box.ctl(["disconnect"]).json, { ok: true })
+  assert.deepEqual(box.ctl(["connect", "10.0.0.9", "60000-60010"]).json, { ok: true })
+  await sleep(2500)
+  assert.equal(box.daemon().streams.length, 1)
+})
+
+test("an output picked by hand while a resume is pending is kept when the TV's output then vanishes", async (t) => {
+  const box = await mirroringWithSound(t, { ...NOTICED, OMARCHY_AIRPLAY_RESUME_WAIT: "1" })
+  await droppedThenResumedAs(box, { state: "connecting", has_audio: false })
+  box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
+  await sleep(300)
+  box.setSound({ default: "headphones", sinks: [SPEAKERS, HEADPHONES], inputs: [browser(3), tuning] })
+  await waitFor(() => box.daemon().streams.length === 0, "the stuck mirror to be let go")
+  await sleep(300)
+  assert.equal(box.sound().default, "headphones")
+  assert.equal(sinkOf(box, 5), 3)
 })
 
 test("an output picked by hand is kept when a dropped mirror comes back without audio", async (t) => {
