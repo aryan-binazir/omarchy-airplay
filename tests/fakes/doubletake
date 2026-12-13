@@ -63,6 +63,13 @@ def respond(request):
 
 def main():
     args = sys.argv[1:]
+    # Go's flag package: a release from before a flag existed refuses it.
+    if os.environ.get("FAKE_DOUBLETAKE_OLD") and "-target-latency-ms" in args:
+        print("flag provided but not defined: -target-latency-ms\nUsage: doubletake [flags]", file=sys.stderr)
+        sys.exit(2)
+    if "-version" in args:
+        print("doubletake 0.7.0")
+        return
     with open(os.path.join(LOG, "doubletake.argv"), "w") as handle:
         json.dump(args, handle)
     with open(os.path.join(LOG, "doubletake.pid"), "w") as handle:

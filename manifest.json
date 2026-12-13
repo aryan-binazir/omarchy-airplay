@@ -38,7 +38,7 @@
         "label": "Video bitrate in kbps (0 lets doubletake adapt it to the network)",
         "min": 0,
         "max": 40000,
-        "step": 500,
+        "step": 1000,
         "defaultValue": 12000
       },
       {

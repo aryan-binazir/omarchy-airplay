@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 
 UNIT = "omarchy-airplay.service"
 STOCK_UNIT = "doubletake.service"
@@ -301,7 +302,8 @@ def remembered_receivers():
     try:
         with open(receivers_path()) as handle:
             return [device for device in described(json.load(handle)) if receiver(device["ip"])]
-    except (OSError, ValueError):
+    # Brackets nested deep enough overflow the parser's stack instead.
+    except (OSError, ValueError, RecursionError):
         return []
 
 
@@ -382,6 +384,8 @@ def start_service(options):
         return OK
     if systemctl("is-active", "--quiet", STOCK_UNIT) == 0:
         return fail("doubletake.service is already running; stop it to mirror from the bar")
+    if too_old():
+        return fail("the installed doubletake is too old; 0.7 or later is needed")
     # A unit of ours that stopped answering, or is still running its stop
     # actions, holds the name; stop waits until it is gone.
     systemctl("stop", UNIT)
@@ -409,6 +413,18 @@ def start_service(options):
     return fail("the AirPlay service did not start")
 
 
+def too_old():
+    """Whether the installed doubletake lacks a flag the daemon is started
+    with. It would exit at once, and only the journal would say why. It
+    refuses an unknown flag before acting on any, so nothing is started."""
+    try:
+        probe = subprocess.run(["doubletake", "-target-latency-ms", "0", "-version"], stdin=subprocess.DEVNULL,
+                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return probe.returncode == 2 and b"flag provided but not defined" in probe.stderr
+
+
 def command_down(_args):
     with lock():
         status = ask({"cmd": "status"})
@@ -429,7 +445,8 @@ def read_credential():
     try:
         raw = sys.stdin.buffer.readline(4 * MAX_CREDENTIAL + 2)
         text = raw.decode()
-    except (OSError, ValueError):
+    # Started with stdin closed, there is no sys.stdin at all.
+    except (OSError, ValueError, AttributeError):
         return None
     if not text.endswith("\n") and len(raw) >= 4 * MAX_CREDENTIAL + 2:
         return None
@@ -1023,7 +1040,12 @@ def main(argv):
     if not argv or argv[0] not in COMMANDS:
         print(json.dumps(fail("usage: airplay-ctl <%s>" % "|".join(COMMANDS))))
         return 2
-    result = COMMANDS[argv[0]](argv[1:])
+    try:
+        result = COMMANDS[argv[0]](argv[1:])
+    except Exception as error:
+        # The widget shows the error it is handed; the journal gets the rest.
+        traceback.print_exc()
+        result = fail("the AirPlay helper failed: %s" % (error or type(error).__name__))
     print(json.dumps(result))
     return 1 if result.get("ok") is False else 0
 
