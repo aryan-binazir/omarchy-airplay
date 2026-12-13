@@ -12,7 +12,9 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-async function waitFor(check, what, timeoutMs = 5000) {
+// The timeout only bounds a failure: it is long so that a loaded machine,
+// where one check can stall for seconds, does not turn slow into failed.
+async function waitFor(check, what, timeoutMs = 30000) {
   const deadline = Date.now() + timeoutMs
   for (;;) {
     const value = check()
@@ -56,9 +58,12 @@ function sandbox(t, { without = [] } = {}) {
     FAKE_ACTIVE_UNITS: activeUnits,
     FAKE_SPAWN: "1",
     OMARCHY_AIRPLAY_TICK: "0.05",
-    OMARCHY_AIRPLAY_IDLE: "5",
+    // Long, so a loaded machine cannot idle a service out from under a test.
+    OMARCHY_AIRPLAY_IDLE: "60",
     OMARCHY_AIRPLAY_READY: "3",
-    OMARCHY_AIRPLAY_NOTICE: "0.5",
+    // A dropped mirror is resumed only if the service saw it streaming within
+    // this window. A short one loses to a stalled check on a loaded machine.
+    OMARCHY_AIRPLAY_NOTICE: "60",
     OMARCHY_AIRPLAY_CONFIRM: "0.6"
   }
   const socketPath = path.join(run, "omarchy-airplay", "daemon.sock")
@@ -74,6 +79,13 @@ function sandbox(t, { without = [] } = {}) {
     try { process.kill(target, sig); return true } catch (e) { return false }
   }
   const alive = (name) => signal(name, 0)
+  // How often each log line was handed to the daemon, to tell when the
+  // service has read them all.
+  const logLines = {}
+  const journal = () => {
+    try { return fs.readFileSync(path.join(log, "unit.err"), "utf8") } catch (e) { return "" }
+  }
+  const logRelayed = () => Object.entries(logLines).every(([line, times]) => journal().split(line).length > times)
 
   t.after(() => {
     for (const name of ["unit.pid", "doubletake.pid"]) signal(name, "SIGKILL")
@@ -130,7 +142,12 @@ function sandbox(t, { without = [] } = {}) {
       fs.mkdirSync(path.join(cache, "omarchy-airplay"), { recursive: true })
       fs.writeFileSync(path.join(cache, "omarchy-airplay", "receivers.json"), JSON.stringify(devices))
     },
-    setDaemon: (state) => fs.writeFileSync(daemonState, JSON.stringify(state)),
+    // Renamed into place, so the daemon never reads a half-written state as an empty one.
+    setDaemon(state) {
+      if (state.log) logLines[state.log] = (logLines[state.log] || 0) + 1
+      fs.writeFileSync(daemonState + ".new", JSON.stringify(state))
+      fs.renameSync(daemonState + ".new", daemonState)
+    },
     sound: () => readJson(pactlState),
     setSound: (state) => fs.writeFileSync(pactlState, JSON.stringify(state)),
     setActiveUnits: (units) => fs.writeFileSync(activeUnits, units.join("\n")),
@@ -140,6 +157,21 @@ function sandbox(t, { without = [] } = {}) {
       } catch (e) {
         return []
       }
+    },
+    statusChecks() {
+      return this.calls("requests").filter((request) => request.cmd === "status").length
+    },
+    // Resolves once the service has acted on the daemon's and the sound
+    // server's state as they are now, and on every log line the daemon was
+    // given: its log reaches the service apart from its answers, and may
+    // trail them. One check asks for the status at most
+    // twice, so of five requests the first two may predate that state, the
+    // next two belong to a check that saw it, and the fifth shows that check
+    // is over. Pass a count to wait for that many requests instead.
+    async checked(count = 5) {
+      await waitFor(logRelayed, "the service to read the daemon's log")
+      const target = this.statusChecks() + count
+      await waitFor(() => this.statusChecks() >= target, "the service to check on the daemon")
     },
     daemonArgv: () => readJson(path.join(log, "doubletake.argv"))
   }

@@ -11,7 +11,9 @@ with open(os.path.join(LOG, "systemd-run.jsonl"), "a") as handle:
     handle.write(json.dumps(args) + "\n")
 
 if os.environ.get("FAKE_SPAWN") == "1" and "--" in args:
-    child = subprocess.Popen(args[args.index("--") + 1:], start_new_session=True,
-                             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    # The unit's journal: what the service has relayed of the daemon's log.
+    with open(os.path.join(LOG, "unit.err"), "ab") as journal:
+        child = subprocess.Popen(args[args.index("--") + 1:], start_new_session=True,
+                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=journal)
     with open(os.path.join(LOG, "unit.pid"), "w") as handle:
         handle.write(str(child.pid))
