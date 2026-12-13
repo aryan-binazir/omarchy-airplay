@@ -63,6 +63,15 @@ def respond(request):
 
 def main():
     args = sys.argv[1:]
+    # Go's flag package refuses a flag the release does not have yet: 0.5 has
+    # neither of these.
+    for flag in ("-audio-source", "-version") if os.environ.get("FAKE_DOUBLETAKE_OLD") else ():
+        if flag in args:
+            print("flag provided but not defined: %s\nUsage: doubletake [flags]" % flag, file=sys.stderr)
+            sys.exit(2)
+    if "-version" in args:
+        print("doubletake 0.7.0")
+        return
     with open(os.path.join(LOG, "doubletake.argv"), "w") as handle:
         json.dump(args, handle)
     with open(os.path.join(LOG, "doubletake.pid"), "w") as handle:
