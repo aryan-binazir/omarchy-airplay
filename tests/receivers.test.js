@@ -7,8 +7,8 @@ const { sandbox, waitFor, sleep } = require("./harness.js")
 const Model = require("../Model.js")
 
 const PORTS = "61000-61010"
-const TV = { name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", port: 7000, device_id: "AA:BB" }
-const BEDROOM = { name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", port: 7000, device_id: "CC:DD" }
+const TV = { name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", port: 7000, device_id: "AA:BB", screen: true }
+const BEDROOM = { name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", port: 7000, device_id: "CC:DD", screen: true }
 const SPEAKER = { name: "Kitchen", model: "AudioAccessory5,1", ip: "10.0.0.3", port: 7000, device_id: "EE:FF", audio_only: true }
 const flapped = (device) => ({ ...device, audio_only: true })
 const SETTLED = { OMARCHY_AIRPLAY_SETTLE: "0.1" }
@@ -73,12 +73,9 @@ test("such a scan does not thin the receivers remembered", async (t) => {
   const box = service(t, { OMARCHY_AIRPLAY_SETTLE: "0.2", OMARCHY_AIRPLAY_REMEMBER: "0.2" })
   box.setDaemon({ devices: [SPEAKER, TV, BEDROOM] })
   await waitFor(() => (box.remembered() || []).length === 2, "both receivers to be remembered")
-  box.setDaemon({ devices: [SPEAKER, flapped(TV), BEDROOM] })
-  await sleep(700)
-  assert.deepEqual(box.remembered().map((device) => device.name), ["Living Room", "Bedroom"])
-  box.setDaemon({ devices: [SPEAKER, BEDROOM] })
-  await waitFor(() => box.remembered().length === 1, "a receiver that is gone to be forgotten")
-  assert.deepEqual(box.remembered().map((device) => device.name), ["Bedroom"])
+  box.setDaemon({ devices: [SPEAKER, flapped(TV)] })
+  await waitFor(() => box.remembered().length === 1, "the receiver that is gone to be forgotten")
+  assert.deepEqual(box.remembered().map((device) => device.name), ["Living Room"])
 })
 
 test("a receiver is remembered as soon as it is first seen to take a screen", async (t) => {
@@ -106,6 +103,31 @@ test("a receiver discovery lists at two addresses is listed once", async (t) => 
   assert.deepEqual(box.ctl(["status"], "", SETTLED).json.devices.map((device) => device.ip), ["10.0.0.9", "10.0.0.7"])
 })
 
+test("receivers remembered by a version that also remembered speakers are not taken for screens", async (t) => {
+  const { screen, ...legacyTv } = TV
+  const { audio_only, ...legacySpeaker } = SPEAKER
+  const box = await settledDaemon(t, [legacyTv, legacySpeaker], [SPEAKER, flapped(TV)])
+  assert.deepEqual(names(box, SETTLED), [])
+  assert.match(box.ctl(["connect", SPEAKER.ip, PORTS, "8000", "1000", SPEAKER.device_id], "", SETTLED).json.error, /not found/)
+  assert.deepEqual(connects(box), [])
+})
+
+test("a receiver listed at two addresses can be mirrored to at either, and its row follows the mirror", async (t) => {
+  const second = { ...TV, ip: "10.0.0.40" }
+  const box = await settledDaemon(t, [], [{ ...TV, ip: "fe80::1%wlan0" }, TV, second])
+  assert.deepEqual(box.ctl(["status"], "", SETTLED).json.devices.map((device) => device.ip), [TV.ip])
+  assert.deepEqual(box.ctl(["connect", second.ip, PORTS, "8000", "1000", TV.device_id], "", SETTLED).json, { ok: true })
+  const result = box.ctl(["status"], "", SETTLED)
+  assert.deepEqual(Model.rows(Model.parseStatus(result.stdout)).map((row) => [row.ip, row.id, row.state]), [[second.ip, TV.device_id, "streaming"]])
+})
+
+test("a receiver without a device id is not hidden by a remembered one of the same name", async (t) => {
+  const box = sandbox(t)
+  box.remember([TV])
+  await box.startDaemon({ devices: [{ name: TV.name, ip: "10.0.0.40", port: 7000 }] })
+  assert.deepEqual(box.ctl(["status"]).json.devices.map((device) => device.ip), ["10.0.0.40", TV.ip])
+})
+
 test("a second entry for a receiver that lacks its device id is left out", async (t) => {
   const partial = { name: TV.name, ip: "10.0.0.40", port: 7000 }
   const den = { name: "Den", ip: "10.0.0.4", port: 7000 }
@@ -120,8 +142,9 @@ test("the widget shows one row per receiver even when a status lists it at two a
       { name: "iMac", model: "Mac16,3", ip: "10.0.0.33", id: "AA:BB" },
       { name: "iMac", model: "Mac16,3", ip: "10.0.0.40", id: "AA:BB" },
       { name: "Den", model: "", ip: "10.0.0.4", id: "" },
-      { name: "Loft", model: "", ip: "10.0.0.5", id: "" }
+      { name: "Loft", model: "", ip: "10.0.0.5", id: "" },
+      { name: "Odd", model: "", ip: "10.0.0.6", id: "constructor" }
     ]
   }))
-  assert.deepEqual(Model.rows(status).map((row) => row.ip), ["10.0.0.33", "10.0.0.4", "10.0.0.5"])
+  assert.deepEqual(Model.rows(status).map((row) => row.ip), ["10.0.0.33", "10.0.0.4", "10.0.0.5", "10.0.0.6"])
 })

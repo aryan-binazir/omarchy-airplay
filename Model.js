@@ -119,7 +119,7 @@ function rows(status) {
 
   for (var j = 0; j < devices.length; j++) {
     var device = devices[j]
-    if (listed[device.ip] || (device.id !== "" && ids[device.id])) continue
+    if (listed[device.ip] || (device.id !== "" && ids[device.id] === true)) continue
     listed[device.ip] = true
     ids[device.id] = true
     var existing = byIp[device.ip]

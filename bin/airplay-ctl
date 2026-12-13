@@ -225,16 +225,14 @@ def receivers_path():
     return os.path.join(base, "omarchy-airplay", "receivers.json")
 
 
-def described(devices, screens=frozenset()):
-    """Receivers as the widget lists them, bounded: their names come off the
-    network. Speakers that only take audio cannot be mirrored to, but one
-    marked audio-only whose device id is among `screens` is kept."""
+def described(devices):
+    """Receivers bounded to what the widget lists: their names come off the
+    network. `screen` marks one remembered after it was seen to take a screen."""
     return [
         {"name": text(device.get("name"), MAX_NAME), "model": text(device.get("model"), MAX_NAME),
          "ip": text(device.get("ip"), MAX_ADDRESS), "device_id": text(device.get("device_id"), MAX_DEVICE_ID),
-         "port": port_number(device.get("port"))}
+         "port": port_number(device.get("port")), "screen": device.get("screen") is True}
         for device in entries(devices) if isinstance(device, dict)
-        and (device.get("audio_only") is not True or text(device.get("device_id"), MAX_DEVICE_ID) in screens)
     ]
 
 
@@ -242,25 +240,37 @@ def port_number(value):
     return value if type(value) is int and 0 < value < 65536 else 0
 
 
-def found_receivers():
-    """The receivers the daemon lists that take a screen. doubletake 0.7 marks
-    one audio-only for a scan now and then, so a remembered receiver keeps its
-    place for as long as the daemon lists it at all."""
-    screens = {device["device_id"] for device in remembered_receivers()} - {""}
-    return one_each(described((ask({"cmd": "devices"}) or {}).get("devices"), screens))
+def screen_receivers():
+    """Every entry the daemon lists for a receiver that takes a screen.
+    Speakers that only take audio cannot be mirrored to, but doubletake 0.7
+    marks a TV audio-only for a scan now and then, so a receiver remembered
+    as taking a screen keeps its place for as long as the daemon lists it."""
+    screens = {device["device_id"] for device in remembered_receivers() if device["screen"]} - {""}
+    reply = daemon_devices()
+    return [{**device, "screen": True}
+            for device, reported in zip(described(reply), reply)
+            if reported.get("audio_only") is not True or device["device_id"] in screens]
+
+
+def daemon_devices():
+    return [device for device in entries((ask({"cmd": "devices"}) or {}).get("devices")) if isinstance(device, dict)]
+
+
+def found_receivers(mirrored=()):
+    """One entry per receiver. doubletake lists one with two addresses once
+    for each, at times without the device id on the second: the address
+    mirrored to is kept, then one that can be connected to, then the first,
+    and an entry without an id gives way to one of the same name that has it."""
+    devices = sorted(screen_receivers(), key=lambda device: (device["ip"] not in mirrored, receiver(device["ip"]) is None))
+    named = {device["name"] for device in devices if device["device_id"]} - {""}
+    return one_each([device for device in devices if device["device_id"] or device["name"] not in named])
 
 
 def one_each(devices):
-    """One entry per address and per device id, the first one listed: a
-    receiver with two addresses, or a new one, is still one receiver.
-    doubletake at times lists the second address without the device id, and
-    that entry gives way to the one of the same name that has it."""
-    named = {device["name"] for device in devices if device["device_id"]} - {""}
+    """One entry per address and per device id, the first one listed."""
     addresses, ids, kept = set(), set(), []
     for device in devices:
         if device["ip"] in addresses or device["device_id"] in ids:
-            continue
-        if not device["device_id"] and device["name"] in named:
             continue
         addresses.add(device["ip"])
         if device["device_id"]:
@@ -334,7 +344,7 @@ def command_status(_args):
     status = ask({"cmd": "status"})
     if status is None:
         return {"installed": True, "daemon": False, "devices": listed(remembered_receivers())}
-    devices = found_receivers()
+    devices = found_receivers({stream.get("device_ip") for stream in streams_of(status)})
     if not daemon_settled():
         devices = with_remembered(devices)
     streams = [
@@ -523,7 +533,8 @@ def discovered_at(address, named, patience):
     without a device id names whichever receiver is listed."""
     deadline = time.monotonic() + patience
     while True:
-        for device in found_receivers():
+        # Every address the daemon lists, not only the one its row is shown at.
+        for device in screen_receivers():
             if device["ip"] == address:
                 return device if named in ("", device["device_id"]) else False
         if time.monotonic() >= deadline:
