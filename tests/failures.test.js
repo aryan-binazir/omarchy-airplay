@@ -58,3 +58,15 @@ test("every bitrate the settings can produce is one the helper takes", (t) => {
     assert.equal(box.ctl(["up", "60000-60010", String(value)]).json.error, "doubletake is not installed", "bitrate " + value)
   }
 })
+
+test("a helper failure while reading the status is no status, so the panel keeps the last one", () => {
+  const Model = require("../Model.js")
+  assert.equal(Model.parseStatus('{"ok": false, "error": "the AirPlay helper failed: RecursionError"}').ok, false)
+})
+
+test("a helper failure names what went wrong and leaves stderr alone", (t) => {
+  const box = sandbox(t)
+  const result = box.ctl(["up"], "", { XDG_RUNTIME_DIR: "/proc/omarchy-airplay-missing" })
+  assert.match(result.json.error, /^the AirPlay helper failed: FileNotFoundError: /)
+  assert.equal(result.stderr, "")
+})

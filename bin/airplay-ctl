@@ -20,7 +20,6 @@ import subprocess
 import sys
 import threading
 import time
-import traceback
 
 UNIT = "omarchy-airplay.service"
 STOCK_UNIT = "doubletake.service"
@@ -415,11 +414,12 @@ def start_service(options):
 
 def too_old():
     """Whether the installed doubletake lacks a flag the daemon is started
-    with. It would exit at once, and only the journal would say why. It
-    refuses an unknown flag before acting on any, so nothing is started."""
+    with, as releases before 0.6 do. It would exit at once, and only the
+    journal would say why. It refuses an unknown flag before acting on any,
+    so nothing is started."""
     try:
-        probe = subprocess.run(["doubletake", "-target-latency-ms", "0", "-version"], stdin=subprocess.DEVNULL,
-                               stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=5)
+        probe = subprocess.run(["doubletake", "-audio-source", "output", "-target-latency-ms", "0", "-version"],
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
         return False
     return probe.returncode == 2 and b"flag provided but not defined" in probe.stderr
@@ -1043,9 +1043,7 @@ def main(argv):
     try:
         result = COMMANDS[argv[0]](argv[1:])
     except Exception as error:
-        # The widget shows the error it is handed; the journal gets the rest.
-        traceback.print_exc()
-        result = fail("the AirPlay helper failed: %s" % (error or type(error).__name__))
+        result = fail("the AirPlay helper failed: %s: %s" % (type(error).__name__, error))
     print(json.dumps(result))
     return 1 if result.get("ok") is False else 0
 

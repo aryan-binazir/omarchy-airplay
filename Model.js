@@ -58,7 +58,7 @@ function parseStatus(text) {
 
   var raw
   try { raw = JSON.parse(text) } catch (e) { return empty }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return empty
+  if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.ok === false) return empty
 
   var devices = []
   var rawDevices = list(raw.devices)
