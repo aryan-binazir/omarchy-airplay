@@ -440,3 +440,15 @@ test("an output picked by hand is kept when a dropped mirror comes back without 
   assert.equal(box.sound().default, "headphones")
   assert.equal(sinkOf(box, 5), 3)
 })
+
+test("an output picked by hand is kept when a resumed mirror's audio starts after its video", async (t) => {
+  const box = await mirroringWithSound(t, NOTICED)
+  box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
+  await sleep(300)
+  await droppedThenResumedAs(box, { has_audio: false })
+  await sleep(300)
+  box.setDaemon(mirrorTo())
+  await sleep(600)
+  assert.equal(box.sound().default, "headphones")
+  assert.equal(sinkOf(box, 5), 3)
+})

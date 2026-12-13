@@ -823,6 +823,7 @@ def command_supervise(args):
         resuming = None
         resume_wait = seconds("OMARCHY_AIRPLAY_RESUME_WAIT", 30.0)
         resume_by = 0.0
+        by_hand = False
         while True:
             # A timed wait polls the child every few milliseconds; a plain sleep
             # wakes once per tick.
@@ -867,23 +868,26 @@ def command_supervise(args):
                 resumed = resuming is not None and resuming in streaming
                 if resumed:
                     resuming = None
-                elif resuming is not None:
+                    # Decided once, for as long as the mirror lasts: its audio
+                    # may start some checks after its video.
+                    by_hand = not on_tv or routed_by_hand()
+                elif not streaming:
+                    by_hand = False
+                if resuming is not None:
                     waiting = next((state for state in ("pin_required", "connecting") if resuming in in_state(state)), None)
                     # Kept until the mirror is seen ended, so a refusal is tried
                     # again and one that started after all is still routed.
                     if waiting is None or ((waiting == "pin_required" or overdue) and give_up(resuming, waiting)):
                         resuming = None
                 if any(stream.get("state") == "streaming" and stream.get("has_audio") is True for stream in streams):
-                    if resumed:
-                        # Sound was left on the TV across the gap. Unless
-                        # another output was picked by hand, route it afresh:
-                        # doubletake may have made a new output.
-                        if not on_tv or routed_by_hand():
-                            forget_audio_state()
-                            handled = True
-                        else:
-                            settle_audio()
-                            handled = False
+                    if by_hand and (resumed or not handled):
+                        forget_audio_state()
+                        handled = True
+                    elif resumed:
+                        # Sound was left on the TV across the gap: route it
+                        # afresh, doubletake may have made a new output.
+                        settle_audio()
+                        handled = False
                     if handled:
                         settle_audio(mirroring=True)
                     else:
