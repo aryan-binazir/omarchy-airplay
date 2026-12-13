@@ -369,5 +369,5 @@ test("a settled service remembers the receivers it found for next time", async (
   assert.equal(box.remembered(), null)
   box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", port: 7000 }, { name: "Host", ip: "tv.local" }] })
   await waitFor(() => box.remembered(), "the receivers to be remembered")
-  assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "", port: 7000 }])
+  assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "", port: 7000, screen: true }])
 })
