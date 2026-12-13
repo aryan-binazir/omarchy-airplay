@@ -58,7 +58,8 @@ function sandbox(t, { without = [] } = {}) {
     FAKE_ACTIVE_UNITS: activeUnits,
     FAKE_SPAWN: "1",
     OMARCHY_AIRPLAY_TICK: "0.05",
-    OMARCHY_AIRPLAY_IDLE: "5",
+    // Long, so a loaded machine cannot idle a service out from under a test.
+    OMARCHY_AIRPLAY_IDLE: "60",
     OMARCHY_AIRPLAY_READY: "3",
     // A dropped mirror is resumed only if the service saw it streaming within
     // this window. A short one loses to a stalled check on a loaded machine.
@@ -78,6 +79,13 @@ function sandbox(t, { without = [] } = {}) {
     try { process.kill(target, sig); return true } catch (e) { return false }
   }
   const alive = (name) => signal(name, 0)
+  // How often each log line was handed to the daemon, to tell when the
+  // service has read them all.
+  const logLines = {}
+  const journal = () => {
+    try { return fs.readFileSync(path.join(log, "unit.err"), "utf8") } catch (e) { return "" }
+  }
+  const logRelayed = () => Object.entries(logLines).every(([line, times]) => journal().split(line).length > times)
 
   t.after(() => {
     for (const name of ["unit.pid", "doubletake.pid"]) signal(name, "SIGKILL")
@@ -136,6 +144,7 @@ function sandbox(t, { without = [] } = {}) {
     },
     // Renamed into place, so the daemon never reads a half-written state as an empty one.
     setDaemon(state) {
+      if (state.log) logLines[state.log] = (logLines[state.log] || 0) + 1
       fs.writeFileSync(daemonState + ".new", JSON.stringify(state))
       fs.renameSync(daemonState + ".new", daemonState)
     },
@@ -153,11 +162,14 @@ function sandbox(t, { without = [] } = {}) {
       return this.calls("requests").filter((request) => request.cmd === "status").length
     },
     // Resolves once the service has acted on the daemon's and the sound
-    // server's state as they are now. One check asks for the status at most
+    // server's state as they are now, and on every log line the daemon was
+    // given: its log reaches the service apart from its answers, and may
+    // trail them. One check asks for the status at most
     // twice, so of five requests the first two may predate that state, the
     // next two belong to a check that saw it, and the fifth shows that check
     // is over. Pass a count to wait for that many requests instead.
     async checked(count = 5) {
+      await waitFor(logRelayed, "the service to read the daemon's log")
       const target = this.statusChecks() + count
       await waitFor(() => this.statusChecks() >= target, "the service to check on the daemon")
     },

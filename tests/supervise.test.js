@@ -171,28 +171,29 @@ test("the service sleeps between checks instead of polling", async (t) => {
   const unit = box.pid("unit.pid")
   await box.checked(1)
   const before = wakeups(unit)
-  // Counted per check, not per second: a loaded machine stretches the seconds.
-  // A check costs a wakeup or two; polling the daemon through a one-second
-  // tick costs over twenty.
+  const began = Date.now()
   await box.checked(3)
   const woke = wakeups(unit) - before
-  assert.ok(woke < 30, "woke " + woke + " times in 3 checks")
+  const took = Date.now() - began
+  // Three more checks span at least two ticks, however late this test wakes.
+  assert.ok(took >= 2000, "3 checks came in " + took + " ms")
+  // A check costs a wakeup or two, and a few more each second it is stalled on
+  // a loaded machine; polling the daemon through the tick costs over twenty a second.
+  assert.ok(woke < took / 100, "woke " + woke + " times in " + took + " ms")
 })
 
 test("while sound stays on the TV, each check asks the sound server one question", async (t) => {
   const box = await mirroringWithSound(t)
   await box.checked()
   // Both counts from one moment: no check may land between reading the two.
-  const counts = () => {
-    for (;;) {
-      const checks = box.statusChecks()
-      const asked = box.calls("pactl").length
-      if (box.statusChecks() === checks) return { checks, asked }
-    }
-  }
-  const before = counts()
+  const counts = () => waitFor(() => {
+    const checks = box.statusChecks()
+    const asked = box.calls("pactl").length
+    return box.statusChecks() === checks && { checks, asked }
+  }, "a moment between checks")
+  const before = await counts()
   await box.checked(6)
-  const after = counts()
+  const after = await counts()
   const checks = after.checks - before.checks
   const asked = after.asked - before.asked
   assert.ok(asked >= checks - 1 && asked <= checks + 1, asked + " sound server calls for " + checks + " checks")
@@ -233,8 +234,8 @@ test("a mirror doubletake dropped for falling behind is started again, with soun
   // Sound is routed afresh once the mirror is back, in case doubletake made a new output.
   const routings = () => box.calls("pactl").filter((call) => call.join(" ") === "move-sink-input 5 doubletake").length
   await waitFor(() => routings() === 2, "sound to be routed to the TV again")
+  await waitFor(() => sinkOf(box, 5) === 2, "the browser to be back on the TV")
   assert.equal(box.sound().default, "doubletake")
-  assert.equal(sinkOf(box, 5), 2)
 })
 
 test("a dropped mirror comes back after the last panel has closed", async (t) => {
@@ -301,7 +302,9 @@ test("a resumed mirror whose receiver asks for a code is ended, and sound return
   box.setDaemon({ streams: [], log: FELL_BEHIND, connects: { state: "pin_required", has_audio: false } })
   await waitFor(() => connects(box).length === 1, "the mirror to be started again")
   await waitFor(routedTo(box, "speakers"), "sound to return")
-  await waitFor(() => box.daemon().streams.length === 0, "the waiting receiver to be let go")
+  await waitFor(() => box.calls("requests").some((request) => request.cmd === "disconnect"), "the waiting receiver to be let go")
+  assert.deepEqual(box.calls("requests").filter((request) => request.cmd === "disconnect"), [{ cmd: "disconnect", target: "10.0.0.9" }])
+  await waitFor(() => box.daemon().streams.length === 0, "the receiver to be gone")
 })
 
 test("stopping another receiver does not keep a dropped mirror from coming back", async (t) => {
