@@ -106,6 +106,13 @@ test("a receiver discovery lists at two addresses is listed once", async (t) => 
   assert.deepEqual(box.ctl(["status"], "", SETTLED).json.devices.map((device) => device.ip), ["10.0.0.9", "10.0.0.7"])
 })
 
+test("a second entry for a receiver that lacks its device id is left out", async (t) => {
+  const partial = { name: TV.name, ip: "10.0.0.40", port: 7000 }
+  const den = { name: "Den", ip: "10.0.0.4", port: 7000 }
+  const box = await settledDaemon(t, [], [partial, den, { ...den, ip: "10.0.0.5" }, TV])
+  assert.deepEqual(box.ctl(["status"], "", SETTLED).json.devices.map((device) => device.ip), ["10.0.0.4", "10.0.0.5", "10.0.0.9"])
+})
+
 test("the widget shows one row per receiver even when a status lists it at two addresses", () => {
   const status = Model.parseStatus(JSON.stringify({
     installed: true, daemon: true, state: "idle", error: "", streams: [],

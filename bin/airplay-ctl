@@ -252,10 +252,15 @@ def found_receivers():
 
 def one_each(devices):
     """One entry per address and per device id, the first one listed: a
-    receiver with two addresses, or a new one, is still one receiver."""
+    receiver with two addresses, or a new one, is still one receiver.
+    doubletake at times lists the second address without the device id, and
+    that entry gives way to the one of the same name that has it."""
+    named = {device["name"] for device in devices if device["device_id"]} - {""}
     addresses, ids, kept = set(), set(), []
     for device in devices:
         if device["ip"] in addresses or device["device_id"] in ids:
+            continue
+        if not device["device_id"] and device["name"] in named:
             continue
         addresses.add(device["ip"])
         if device["device_id"]:
