@@ -225,14 +225,16 @@ def receivers_path():
     return os.path.join(base, "omarchy-airplay", "receivers.json")
 
 
-def described(devices):
+def described(devices, screens=frozenset()):
     """Receivers as the widget lists them, bounded: their names come off the
-    network. Speakers that only take audio cannot be mirrored to."""
+    network. Speakers that only take audio cannot be mirrored to, but one
+    marked audio-only whose device id is among `screens` is kept."""
     return [
         {"name": text(device.get("name"), MAX_NAME), "model": text(device.get("model"), MAX_NAME),
          "ip": text(device.get("ip"), MAX_ADDRESS), "device_id": text(device.get("device_id"), MAX_DEVICE_ID),
          "port": port_number(device.get("port"))}
-        for device in entries(devices) if isinstance(device, dict) and device.get("audio_only") is not True
+        for device in entries(devices) if isinstance(device, dict)
+        and (device.get("audio_only") is not True or text(device.get("device_id"), MAX_DEVICE_ID) in screens)
     ]
 
 
@@ -241,13 +243,30 @@ def port_number(value):
 
 
 def found_receivers():
-    return described((ask({"cmd": "devices"}) or {}).get("devices"))
+    """The receivers the daemon lists that take a screen. doubletake 0.7 marks
+    one audio-only for a scan now and then, so a remembered receiver keeps its
+    place for as long as the daemon lists it at all."""
+    screens = {device["device_id"] for device in remembered_receivers()} - {""}
+    return one_each(described((ask({"cmd": "devices"}) or {}).get("devices"), screens))
+
+
+def one_each(devices):
+    """One entry per address and per device id, the first one listed: a
+    receiver with two addresses, or a new one, is still one receiver."""
+    addresses, ids, kept = set(), set(), []
+    for device in devices:
+        if device["ip"] in addresses or device["device_id"] in ids:
+            continue
+        addresses.add(device["ip"])
+        if device["device_id"]:
+            ids.add(device["device_id"])
+        kept.append(device)
+    return kept
 
 
 def with_remembered(found):
     """What the daemon found, then the remembered receivers it has not found."""
-    known = {device["ip"] for device in found}
-    return (found + [device for device in remembered_receivers() if device["ip"] not in known])[:MAX_ENTRIES]
+    return one_each(found + remembered_receivers())[:MAX_ENTRIES]
 
 
 def device_id(text):
@@ -778,7 +797,6 @@ def command_supervise(args):
         idle_limit = seconds("OMARCHY_AIRPLAY_IDLE", 300.0)
         last_mirror = time.monotonic()
         remember_at = last_mirror + settle_time()
-        remembered = False
         handled = False
         on_tv = False
         notice = seconds("OMARCHY_AIRPLAY_NOTICE", 3.0)
@@ -855,17 +873,16 @@ def command_supervise(args):
                 # A mirror that just ended may yet turn out to have been dropped.
                 if not streams and not seen and stopped_on_request(daemon):
                     break
+                # A receiver is remembered once it is seen to take a screen,
+                # which is what keeps it listed through a scan that marks it
+                # audio-only, and a panel is often closed before the daemon
+                # settles. One no longer listed is forgotten more slowly.
+                found = found_receivers()
                 if now >= remember_at:
-                    remember_at = now + 30.0
-                    remember_receivers(found_receivers())
-                    remembered = True
-                elif not remembered:
-                    # A panel is often closed before the daemon settles: keep
-                    # what its first scan found, with what was remembered.
-                    found = found_receivers()
-                    if found:
-                        remember_receivers(with_remembered(found))
-                        remembered = True
+                    remember_at = now + seconds("OMARCHY_AIRPLAY_REMEMBER", 30.0)
+                    remember_receivers(found)
+                elif found:
+                    remember_receivers(with_remembered(found))
             if time.monotonic() - last_mirror > idle_limit:
                 break
     finally:

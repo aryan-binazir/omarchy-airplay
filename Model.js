@@ -97,11 +97,13 @@ function parseStatus(text) {
   }
 }
 
-// One row per receiver, keyed by address. Receivers with a stream come first so
-// the one being mirrored to stays at the top; the rest keep discovery order.
+// One row per receiver: per address, and per device id where it has one.
+// Receivers with a stream come first so the one being mirrored to stays at the
+// top; the rest keep discovery order.
 function rows(status) {
   var byIp = {}
   var listed = {}
+  var ids = {}
   var active = []
   var idle = []
   var streams = status && Array.isArray(status.streams) ? status.streams : []
@@ -117,8 +119,9 @@ function rows(status) {
 
   for (var j = 0; j < devices.length; j++) {
     var device = devices[j]
-    if (listed[device.ip]) continue
+    if (listed[device.ip] || (device.id !== "" && ids[device.id])) continue
     listed[device.ip] = true
+    ids[device.id] = true
     var existing = byIp[device.ip]
     if (existing) {
       existing.model = device.model
