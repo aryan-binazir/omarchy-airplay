@@ -245,24 +245,24 @@ def screen_receivers():
     """Every entry the daemon lists for a receiver that takes a screen.
     Speakers that only take audio cannot be mirrored to, but doubletake 0.7
     marks a TV audio-only for a scan now and then, so a receiver remembered
-    as taking a screen keeps its place for as long as the daemon lists it."""
+    as taking a screen keeps its place for as long as the daemon lists it.
+    None distinguishes a failed scan from a valid empty list."""
+    response = ask({"cmd": "devices"})
+    if not response or response.get("ok") is False or not isinstance(response.get("devices"), list):
+        return None
     screens = {device["device_id"] for device in remembered_receivers() if device["screen"]} - {""}
-    reply = daemon_devices()
+    reply = [device for device in entries(response["devices"]) if isinstance(device, dict)]
     return [{**device, "screen": True}
             for device, reported in zip(described(reply), reply)
             if reported.get("audio_only") is not True or device["device_id"] in screens]
 
 
-def daemon_devices():
-    return [device for device in entries((ask({"cmd": "devices"}) or {}).get("devices")) if isinstance(device, dict)]
-
-
-def found_receivers(mirrored=()):
+def found_receivers(screens, mirrored=()):
     """One entry per receiver. doubletake lists one with two addresses once
     for each, at times without the device id on the second: the address
     mirrored to is kept, then one that can be connected to, then the first,
     and an entry without an id gives way to one of the same name that has it."""
-    devices = sorted(screen_receivers(), key=lambda device: (device["ip"] not in mirrored, receiver(device["ip"]) is None))
+    devices = sorted(screens, key=lambda device: (device["ip"] not in mirrored, receiver(device["ip"]) is None))
     named = {device["name"] for device in devices if device["device_id"]} - {""}
     return one_each([device for device in devices if device["device_id"] or device["name"] not in named])
 
@@ -310,12 +310,16 @@ def remember_receivers(devices):
     devices = [device for device in devices if receiver(device["ip"])]
     if not devices or devices == remembered_receivers():
         return
-    temporary = receivers_path() + ".tmp"
+    cache_json(receivers_path(), devices)
+
+
+def cache_json(path, value):
+    temporary = path + ".tmp"
     try:
         os.makedirs(os.path.dirname(temporary), mode=0o700, exist_ok=True)
         with open(temporary, "w") as handle:
-            json.dump(devices, handle)
-        os.replace(temporary, receivers_path())
+            json.dump(value, handle)
+        os.replace(temporary, path)
     except OSError:
         pass
 
@@ -346,7 +350,11 @@ def command_status(_args):
     status = ask({"cmd": "status"})
     if status is None:
         return {"installed": True, "daemon": False, "devices": listed(remembered_receivers())}
-    devices = found_receivers({stream.get("device_ip") for stream in streams_of(status)})
+    return status_report(status, screen_receivers() or [])
+
+
+def status_report(status, screens):
+    devices = found_receivers(screens, {stream.get("device_ip") for stream in streams_of(status)})
     if not daemon_settled():
         devices = with_remembered(devices)
     streams = [
@@ -552,7 +560,7 @@ def discovered_at(address, named, patience):
     deadline = time.monotonic() + patience
     while True:
         # Every address the daemon lists, not only the one its row is shown at.
-        for device in screen_receivers():
+        for device in screen_receivers() or []:
             if device["ip"] == address:
                 return device if named in ("", device["device_id"]) else False
         if time.monotonic() >= deadline:
@@ -813,6 +821,12 @@ def command_supervise(args):
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
+    snapshot = os.path.join(runtime_dir(), "status.json")
+
+    def discard_snapshot():
+        with contextlib.suppress(OSError):
+            os.unlink(snapshot)
+
     daemon = None
     try:
         try:
@@ -848,6 +862,7 @@ def command_supervise(args):
             if daemon.poll() is not None:
                 break
 
+            sampled_at = time.time_ns() // 1_000_000
             status = ask({"cmd": "status"})
             # An unanswered query says nothing about the streams: sound stays
             # where it is, and only the idle clock keeps running.
@@ -877,6 +892,7 @@ def command_supervise(args):
                     del fallen[address]
                 resumes = [moment for moment in resumes if now - moment < RESUME_WINDOW]
                 if dropped and len(resumes) < RESUME_LIMIT and resume(dropped[0]):
+                    discard_snapshot()
                     resumes.append(now)
                     resuming = dropped[0]
                     resume_by = time.monotonic() + resume_wait
@@ -894,7 +910,11 @@ def command_supervise(args):
                     waiting = next((state for state in ("pin_required", "connecting") if resuming in in_state(state)), None)
                     # Kept until the mirror is seen ended, so a refusal is tried
                     # again and one that started after all is still routed.
-                    if waiting is None or ((waiting == "pin_required" or overdue) and give_up(resuming, waiting)):
+                    if waiting is None:
+                        resuming = None
+                    elif (waiting == "pin_required" or overdue) and give_up(resuming, waiting):
+                        sampled_at = None
+                        discard_snapshot()
                         resuming = None
                 if any(stream.get("state") == "streaming" and stream.get("has_audio") is True for stream in streams):
                     if by_hand and (resumed or not handled):
@@ -929,17 +949,25 @@ def command_supervise(args):
                 # which is what keeps it listed through a scan that marks it
                 # audio-only, and a panel is often closed before the daemon
                 # settles. One no longer listed is forgotten more slowly.
-                found = found_receivers()
+                screens = screen_receivers()
+                found = found_receivers(screens or [])
                 if now >= remember_at:
                     remember_at = now + seconds("OMARCHY_AIRPLAY_REMEMBER", 30.0)
                     remember_receivers(found)
                 elif found:
                     remember_receivers(with_remembered(found))
+                if screens is None or status.get("ok") is False:
+                    discard_snapshot()
+                elif sampled_at is not None:
+                    cache_json(snapshot, {"sampledAt": sampled_at, **status_report(status, screens)})
+            else:
+                discard_snapshot()
             if time.monotonic() - last_mirror > idle_limit:
                 break
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
+        discard_snapshot()
         settle_audio()
         if daemon is not None:
             end_daemon(daemon)
