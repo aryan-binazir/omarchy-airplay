@@ -1,4 +1,5 @@
 import QtQuick
+import QtCore
 import Quickshell.Io
 import "Model.js" as Model
 
@@ -48,20 +49,24 @@ Item {
     return null
   }
 
+  // A live answer supersedes any supervisor sample taken before the probe.
+  property double liveSince: 0
   function refresh() {
+    liveSince = Date.now()
     if (!statusProcess.running) statusProcess.running = true
   }
 
   // An unreadable answer leaves the last known state in place. An unchanged
   // one is dropped, so the panel's rows are not rebuilt on every poll.
-  function applyStatus(text) {
-    var parsed = Model.parseStatus(String(text || ""))
-    if (!parsed.ok) return
+  function applyStatus(text, since) {
+    var parsed = Model.parseStatus(String(text || ""), since)
+    if (!parsed.ok) return false
     loaded = true
     var key = JSON.stringify(parsed)
-    if (key === snapshotKey) return
+    if (key === snapshotKey) return true
     snapshotKey = key
     snapshot = parsed
+    return true
   }
 
   function enqueue(args, secret, quiet) {
@@ -98,7 +103,8 @@ Item {
     actionProcess.secret = ""
     if (!actionProcess.quiet) lastError = problem
     if (queue.length === 0) busyIp = ""
-    refresh()
+    if (statusProcess.running) statusProcess.refreshAfterExit = true
+    else refresh()
     Qt.callLater(pump)
   }
 
@@ -159,11 +165,24 @@ Item {
   // A probe on load finds a mirror that outlived a shell restart.
   Component.onCompleted: refresh()
 
+  FileView {
+    id: statusFile
+    objectName: "statusFile"
+    path: StandardPaths.writableLocation(StandardPaths.RuntimeLocation) + "/omarchy-airplay/status.json"
+    printErrors: false
+    blockAllReads: true
+  }
+
   Timer {
+    objectName: "poll"
     interval: root.watchers > 0 ? 2000 : 5000
     repeat: true
     running: root.watchers > 0 || root.daemon
-    onTriggered: root.refresh()
+    onTriggered: {
+      if (statusProcess.running) return
+      statusFile.reload()
+      if (!root.applyStatus(statusFile.text(), root.liveSince)) root.refresh()
+    }
   }
 
   Timer {
@@ -180,6 +199,12 @@ Item {
     id: statusProcess
     objectName: "statusProcess"
     command: [root.helper, "status"]
+    property bool refreshAfterExit: false
+    onExited: {
+      if (!refreshAfterExit) return
+      refreshAfterExit = false
+      Qt.callLater(root.refresh)
+    }
     stdout: StdioCollector {
       waitForEnd: true
       onStreamFinished: root.applyStatus(text)

@@ -29,6 +29,15 @@ test("oversized output is refused", () => {
   assert.equal(Model.parseStatus(text).ok, false)
 })
 
+test("a supervisor sample must be recent even when the last live probe was long ago", () => {
+  const sample = { installed: true, daemon: true, devices: [], streams: [] }
+  const now = Date.now()
+  for (const sampledAt of [undefined, now - 10000, now + 10000, String(now)]) {
+    assert.equal(Model.parseStatus(JSON.stringify({ ...sample, sampledAt }), 0).ok, false)
+  }
+  assert.equal(Model.parseStatus(JSON.stringify({ ...sample, sampledAt: now }), 0).ok, true)
+})
+
 test("devices and streams are read from a running daemon", () => {
   const status = Model.parseStatus(JSON.stringify({
     installed: true,

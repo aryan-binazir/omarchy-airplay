@@ -283,4 +283,41 @@ TestCase {
     tryVerify(function() { return action.runs.length === 2 }, 1000)
     compare(action.runs[1], ["disconnect"])
   }
+
+  function test_action_finishing_during_a_probe_gets_a_new_live_answer() {
+    service.disconnectAll()
+    action.complete(ok)
+    status.complete('{"installed":true,"daemon":true,"streams":[]}')
+    tryCompare(status, "running", true)
+    compare(status.runs.length, 2)
+  }
+
+  function test_poll_uses_only_fresh_supervisor_status() {
+    var file = findChild(service, "statusFile")
+    var timer = findChild(service, "poll")
+    verify(file && timer)
+    var idle = '{"installed":true,"daemon":true,"streams":[],"devices":[]}'
+    status.complete(idle)
+    var live = { installed: true, daemon: true, devices: [], sampledAt: Date.now(),
+                 streams: [{ device_ip: tv, state: "pin_required" }] }
+    wait(10)
+    file.contents = JSON.stringify(live)
+    timer.triggered()
+    compare(status.runs.length, 1)
+    compare(service.prompt.ip, tv)
+
+    service.cancelPrompt()
+    action.complete(ok)
+    compare(status.runs.length, 2)
+    status.complete(idle)
+    timer.triggered()
+    compare(service.prompt, null)
+    verify(status.running)
+    status.complete(idle)
+
+    file.contents = "not json"
+    timer.triggered()
+    verify(status.running)
+    compare(service.prompt, null)
+  }
 }

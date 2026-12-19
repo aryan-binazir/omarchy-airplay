@@ -1,6 +1,7 @@
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
+const path = require("node:path")
 const { sandbox, waitFor, sleep } = require("./harness.js")
 
 const SPEAKERS = { index: 1, name: "speakers" }
@@ -468,4 +469,24 @@ test("an output picked by hand is kept when a resumed mirror's audio starts afte
   await sleep(600)
   assert.equal(box.sound().default, "headphones")
   assert.equal(sinkOf(box, 5), 3)
+})
+
+test("the supervisor publishes live, bounded status and removes it when the daemon dies", async (t) => {
+  const env = { FAKE_NO_DEVICES: "1", OMARCHY_AIRPLAY_SETTLE: "60" }
+  const box = start(t, env)
+  const file = path.join(path.dirname(box.socketPath), "status.json")
+  box.remember([{ name: "Den", ip: "10.0.0.5" }])
+  box.setDaemon({
+    ...mirrorTo({ has_audio: false, credential: "private" }),
+    devices: [{ name: "T".repeat(1000), ip: "10.0.0.9" }]
+  })
+  await box.checked()
+  const { sampledAt, ...snapshot } = JSON.parse(fs.readFileSync(file, "utf8"))
+  assert.ok(sampledAt > 0 && sampledAt <= Date.now())
+  assert.deepEqual(snapshot, box.ctl(["status"], "", env).json)
+  assert.equal("credential" in snapshot.streams[0], false)
+  assert.deepEqual(snapshot.devices.map(d => d.name), ["T".repeat(160), "Den"])
+  box.signal("doubletake.pid", "SIGKILL")
+  await waitFor(stopped(box), "the supervisor to exit")
+  assert.equal(fs.existsSync(file), false)
 })

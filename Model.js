@@ -52,13 +52,22 @@ function list(value) {
   return Array.isArray(value) ? value.slice(0, MAX_ENTRIES * 4) : []
 }
 
-function parseStatus(text) {
+function parseStatus(text, since) {
   var empty = { ok: false, installed: false, daemon: false, error: "", devices: [], streams: [] }
   if (typeof text !== "string" || text.length > MAX_STATUS_BYTES) return empty
 
   var raw
   try { raw = JSON.parse(text) } catch (e) { return empty }
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || raw.ok === false) return empty
+
+  // The supervisor samples once a second. Allow a missed tick, then probe live.
+  if (since !== undefined) {
+    var now = Date.now()
+    if (typeof raw.sampledAt !== "number" || raw.sampledAt < since ||
+        raw.sampledAt > now || now - raw.sampledAt > 2500 ||
+        raw.daemon !== true || raw.installed !== true ||
+        !Array.isArray(raw.streams) || !Array.isArray(raw.devices)) return empty
+  }
 
   var devices = []
   var rawDevices = list(raw.devices)
