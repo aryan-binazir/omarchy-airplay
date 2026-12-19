@@ -63,7 +63,7 @@ function parseStatus(text, since) {
   // The supervisor samples once a second. Allow a missed tick, then probe live.
   if (since !== undefined) {
     var now = Date.now()
-    if (typeof raw.sampledAt !== "number" || raw.sampledAt < since ||
+    if (typeof raw.sampledAt !== "number" || raw.sampledAt <= since ||
         raw.sampledAt > now || now - raw.sampledAt > 2500 ||
         raw.daemon !== true || raw.installed !== true ||
         !Array.isArray(raw.streams) || !Array.isArray(raw.devices)) return empty

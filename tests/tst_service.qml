@@ -298,9 +298,9 @@ TestCase {
     verify(file && timer)
     var idle = '{"installed":true,"daemon":true,"streams":[],"devices":[]}'
     status.complete(idle)
+    wait(10)
     var live = { installed: true, daemon: true, devices: [], sampledAt: Date.now(),
                  streams: [{ device_ip: tv, state: "pin_required" }] }
-    wait(10)
     file.contents = JSON.stringify(live)
     timer.triggered()
     compare(status.runs.length, 1)
@@ -309,6 +309,10 @@ TestCase {
     service.cancelPrompt()
     action.complete(ok)
     compare(status.runs.length, 2)
+    wait(10)
+    live.sampledAt = Date.now()
+    file.contents = JSON.stringify(live)
+    wait(10)
     status.complete(idle)
     timer.triggered()
     compare(service.prompt, null)

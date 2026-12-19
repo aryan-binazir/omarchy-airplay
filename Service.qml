@@ -49,10 +49,7 @@ Item {
     return null
   }
 
-  // A live answer supersedes any supervisor sample taken before the probe.
-  property double liveSince: 0
   function refresh() {
-    liveSince = Date.now()
     if (!statusProcess.running) statusProcess.running = true
   }
 
@@ -181,7 +178,7 @@ Item {
     onTriggered: {
       if (statusProcess.running) return
       statusFile.reload()
-      if (!root.applyStatus(statusFile.text(), root.liveSince)) root.refresh()
+      if (!root.applyStatus(statusFile.text(), statusProcess.lastReply)) root.refresh()
     }
   }
 
@@ -200,6 +197,7 @@ Item {
     objectName: "statusProcess"
     command: [root.helper, "status"]
     property bool refreshAfterExit: false
+    property double lastReply: 0
     onExited: {
       if (!refreshAfterExit) return
       refreshAfterExit = false
@@ -207,7 +205,11 @@ Item {
     }
     stdout: StdioCollector {
       waitForEnd: true
-      onStreamFinished: root.applyStatus(text)
+      onStreamFinished: {
+        // A sample taken while Python was starting can predate the live answer.
+        statusProcess.lastReply = Date.now()
+        root.applyStatus(text)
+      }
     }
   }
 

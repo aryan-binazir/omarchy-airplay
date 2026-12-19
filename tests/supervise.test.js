@@ -490,3 +490,15 @@ test("the supervisor publishes live, bounded status and removes it when the daem
   await waitFor(stopped(box), "the supervisor to exit")
   assert.equal(fs.existsSync(file), false)
 })
+
+test("a failed discovery invalidates the snapshot while an empty scan is still published", async (t) => {
+  const box = start(t, { FAKE_NO_DEVICES: "1" })
+  const file = path.join(path.dirname(box.socketPath), "status.json")
+  await waitFor(() => fs.existsSync(file), "the first snapshot")
+  box.setDaemon({ devices: null })
+  await box.checked()
+  assert.equal(fs.existsSync(file), false)
+  box.setDaemon({ devices: [] })
+  await box.checked()
+  assert.deepEqual(JSON.parse(fs.readFileSync(file, "utf8")).devices, [])
+})

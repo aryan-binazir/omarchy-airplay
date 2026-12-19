@@ -245,16 +245,16 @@ def screen_receivers():
     """Every entry the daemon lists for a receiver that takes a screen.
     Speakers that only take audio cannot be mirrored to, but doubletake 0.7
     marks a TV audio-only for a scan now and then, so a receiver remembered
-    as taking a screen keeps its place for as long as the daemon lists it."""
+    as taking a screen keeps its place for as long as the daemon lists it.
+    None distinguishes a failed scan from a valid empty list."""
+    response = ask({"cmd": "devices"})
+    if not response or response.get("ok") is False or not isinstance(response.get("devices"), list):
+        return None
     screens = {device["device_id"] for device in remembered_receivers() if device["screen"]} - {""}
-    reply = daemon_devices()
+    reply = [device for device in entries(response["devices"]) if isinstance(device, dict)]
     return [{**device, "screen": True}
             for device, reported in zip(described(reply), reply)
             if reported.get("audio_only") is not True or device["device_id"] in screens]
-
-
-def daemon_devices():
-    return [device for device in entries((ask({"cmd": "devices"}) or {}).get("devices")) if isinstance(device, dict)]
 
 
 def found_receivers(screens, mirrored=()):
@@ -350,7 +350,7 @@ def command_status(_args):
     status = ask({"cmd": "status"})
     if status is None:
         return {"installed": True, "daemon": False, "devices": listed(remembered_receivers())}
-    return status_report(status, screen_receivers())
+    return status_report(status, screen_receivers() or [])
 
 
 def status_report(status, screens):
@@ -560,7 +560,7 @@ def discovered_at(address, named, patience):
     deadline = time.monotonic() + patience
     while True:
         # Every address the daemon lists, not only the one its row is shown at.
-        for device in screen_receivers():
+        for device in screen_receivers() or []:
             if device["ip"] == address:
                 return device if named in ("", device["device_id"]) else False
         if time.monotonic() >= deadline:
@@ -822,6 +822,11 @@ def command_supervise(args):
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     snapshot = os.path.join(runtime_dir(), "status.json")
+
+    def discard_snapshot():
+        with contextlib.suppress(OSError):
+            os.unlink(snapshot)
+
     daemon = None
     try:
         try:
@@ -887,6 +892,7 @@ def command_supervise(args):
                     del fallen[address]
                 resumes = [moment for moment in resumes if now - moment < RESUME_WINDOW]
                 if dropped and len(resumes) < RESUME_LIMIT and resume(dropped[0]):
+                    discard_snapshot()
                     resumes.append(now)
                     resuming = dropped[0]
                     resume_by = time.monotonic() + resume_wait
@@ -904,7 +910,11 @@ def command_supervise(args):
                     waiting = next((state for state in ("pin_required", "connecting") if resuming in in_state(state)), None)
                     # Kept until the mirror is seen ended, so a refusal is tried
                     # again and one that started after all is still routed.
-                    if waiting is None or ((waiting == "pin_required" or overdue) and give_up(resuming, waiting)):
+                    if waiting is None:
+                        resuming = None
+                    elif (waiting == "pin_required" or overdue) and give_up(resuming, waiting):
+                        sampled_at = None
+                        discard_snapshot()
                         resuming = None
                 if any(stream.get("state") == "streaming" and stream.get("has_audio") is True for stream in streams):
                     if by_hand and (resumed or not handled):
@@ -940,23 +950,24 @@ def command_supervise(args):
                 # audio-only, and a panel is often closed before the daemon
                 # settles. One no longer listed is forgotten more slowly.
                 screens = screen_receivers()
-                found = found_receivers(screens)
+                found = found_receivers(screens or [])
                 if now >= remember_at:
                     remember_at = now + seconds("OMARCHY_AIRPLAY_REMEMBER", 30.0)
                     remember_receivers(found)
                 elif found:
                     remember_receivers(with_remembered(found))
-                cache_json(snapshot, {"sampledAt": sampled_at, **status_report(status, screens)})
+                if screens is None or status.get("ok") is False:
+                    discard_snapshot()
+                elif sampled_at is not None:
+                    cache_json(snapshot, {"sampledAt": sampled_at, **status_report(status, screens)})
             else:
-                with contextlib.suppress(OSError):
-                    os.unlink(snapshot)
+                discard_snapshot()
             if time.monotonic() - last_mirror > idle_limit:
                 break
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         signal.signal(signal.SIGINT, signal.SIG_IGN)
-        with contextlib.suppress(OSError):
-            os.unlink(snapshot)
+        discard_snapshot()
         settle_audio()
         if daemon is not None:
             end_daemon(daemon)
