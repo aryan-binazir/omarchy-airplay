@@ -3,6 +3,7 @@
 const test = require("node:test")
 const assert = require("node:assert/strict")
 const fs = require("node:fs")
+const path = require("node:path")
 const { sandbox, waitFor, sleep } = require("./harness.js")
 const Model = require("../Model.js")
 
@@ -101,6 +102,30 @@ test("a receiver whose address changed is listed once, at the address discovery 
 test("a receiver discovery lists at two addresses is listed once", async (t) => {
   const box = await settledDaemon(t, [], [TV, { ...TV, ip: "10.0.0.40" }, BEDROOM])
   assert.deepEqual(box.ctl(["status"], "", SETTLED).json.devices.map((device) => device.ip), ["10.0.0.9", "10.0.0.7"])
+})
+
+test("the snapshot follows the mirror while the cache keeps discovery order", async (t) => {
+  const env = { OMARCHY_AIRPLAY_SETTLE: "60" }
+  const box = service(t, env)
+  const second = { ...TV, ip: "10.0.0.40" }
+  const old = { ...TV, name: "Den", device_id: "11:22" }
+  box.remember([old, BEDROOM])
+  const temporary = path.join(box.cache, "omarchy-airplay", "receivers.json.tmp")
+  fs.mkdirSync(temporary)
+  box.setDaemon({ devices: [TV, second], streams: [{ state: "streaming", device_ip: second.ip }] })
+
+  async function check(addresses, remembered) {
+    await box.checked()
+    const file = path.join(path.dirname(box.socketPath), "status.json")
+    const { sampledAt, ...snapshot } = JSON.parse(fs.readFileSync(file))
+    assert.deepEqual(snapshot, box.ctl(["status"], "", env).json)
+    assert.deepEqual(snapshot.devices.map(device => device.ip), addresses)
+    assert.deepEqual(box.remembered(), remembered)
+  }
+
+  await check([second.ip, old.ip, BEDROOM.ip], [old, BEDROOM])
+  fs.rmdirSync(temporary)
+  await check([second.ip, BEDROOM.ip], [TV, BEDROOM])
 })
 
 test("receivers remembered by a version that also remembered speakers are not taken for screens", async (t) => {
