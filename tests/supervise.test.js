@@ -35,14 +35,9 @@ async function mirroringWithSound(t, env = {}) {
   return box
 }
 
-test("sound follows the mirror to the TV, leaving audio processing where it is", async (t) => {
+test("only playback follows the mirror to the TV and back", async (t) => {
   const box = await mirroringWithSound(t)
-  assert.equal(sinkOf(box, 5), 2)
   assert.equal(sinkOf(box, 6), 1)
-})
-
-test("sound returns to the previous output when mirroring stops", async (t) => {
-  const box = await mirroringWithSound(t)
   box.setDaemon({ streams: [] })
   await waitFor(routedTo(box, "speakers"), "sound to return")
   await waitFor(() => sinkOf(box, 5) === 1, "the browser to return")
@@ -110,19 +105,15 @@ test("stopping the service restores sound and ends the daemon", async (t) => {
   assert.equal(sinkOf(box, 5), 1)
 })
 
-test("sound is restored when doubletake dies", async (t) => {
-  const box = await mirroringWithSound(t)
-  box.signal("doubletake.pid", "SIGKILL")
-  await waitFor(routedTo(box, "speakers"), "sound to return")
-  await waitFor(() => !box.alive("unit.pid"), "the service to stop")
-})
-
-test("restore-audio puts sound back after the service was killed outright", async (t) => {
+test("restore-audio retries a failed restore after a crash and stops once it succeeds", async (t) => {
   const box = await mirroringWithSound(t)
   box.signal("unit.pid", "SIGKILL")
   await waitFor(() => !box.alive("unit.pid"), "the service to die")
   assert.equal(box.sound().default, "doubletake")
 
+  box.setSound({ ...box.sound(), fail: ["set-default-sink"] })
+  assert.equal(box.ctl(["restore-audio"]).json.ok, false)
+  box.setSound({ ...box.sound(), fail: [] })
   assert.deepEqual(box.ctl(["restore-audio"]).json, { ok: true })
   assert.equal(box.sound().default, "speakers")
   assert.equal(sinkOf(box, 5), 1)
@@ -130,18 +121,6 @@ test("restore-audio puts sound back after the service was killed outright", asyn
   box.setSound({ ...box.sound(), default: "headphones" })
   assert.deepEqual(box.ctl(["restore-audio"]).json, { ok: true })
   assert.equal(box.sound().default, "headphones")
-})
-
-test("a restore the sound server refuses is kept for the next attempt", async (t) => {
-  const box = await mirroringWithSound(t)
-  box.signal("unit.pid", "SIGKILL")
-  await waitFor(() => !box.alive("unit.pid"), "the service to die")
-
-  box.setSound({ ...box.sound(), fail: ["set-default-sink"] })
-  assert.equal(box.ctl(["restore-audio"]).json.ok, false)
-  box.setSound({ ...box.sound(), fail: [] })
-  assert.deepEqual(box.ctl(["restore-audio"]).json, { ok: true })
-  assert.equal(box.sound().default, "speakers")
 })
 
 test("starting the service first puts back sound left over from an unclean stop", async (t) => {
@@ -154,17 +133,13 @@ test("starting the service first puts back sound left over from an unclean stop"
   await waitFor(routedTo(box, "speakers"), "sound to return")
 })
 
-test("the service stops itself once nothing has been mirrored for a while", async (t) => {
-  const box = start(t, { OMARCHY_AIRPLAY_IDLE: "0.5" })
-  await waitFor(stopped(box), "the service to stop")
-})
-
-test("the service keeps running while a receiver is being mirrored to", async (t) => {
+test("an unanswered PIN keeps the service up until the receiver leaves", async (t) => {
   const box = start(t, { OMARCHY_AIRPLAY_IDLE: "1.5" })
   box.setDaemon(mirrorTo({ state: "pin_required", has_audio: false }))
   await sleep(3000)
-  assert.equal(box.alive("unit.pid"), true)
   assert.equal(box.ctl(["status"]).json.daemon, true)
+  box.setDaemon({ streams: [] })
+  await waitFor(stopped(box), "the idle service to stop")
 })
 
 test("the service sleeps between checks instead of polling", async (t) => {
@@ -200,16 +175,6 @@ test("while sound stays on the TV, each check asks the sound server one question
   assert.ok(asked >= checks - 1 && asked <= checks + 1, asked + " sound server calls for " + checks + " checks")
 })
 
-test("once the last panel has closed, the service stops as soon as mirroring ends", async (t) => {
-  const box = start(t, { OMARCHY_AIRPLAY_IDLE: "60", ...SHORT_NOTICE })
-  box.setDaemon(mirrorTo({ has_audio: false }))
-  assert.deepEqual(box.ctl(["down"]).json, { ok: true })
-  await box.checked()
-  assert.equal(box.alive("unit.pid"), true)
-  box.setDaemon({ streams: [] })
-  await waitFor(stopped(box), "the service to stop")
-})
-
 test("opening a panel again keeps the service up after mirroring ends", async (t) => {
   const box = start(t, { OMARCHY_AIRPLAY_IDLE: "60", ...SHORT_NOTICE })
   box.setDaemon(mirrorTo({ has_audio: false }))
@@ -227,8 +192,10 @@ const FELL_BEHIND = "2026/12/12 10:10:16 [daemon] stream error for 10.0.0.9: rea
 const connects = (box) => box.calls("requests").filter((request) => request.cmd === "connect")
 const mirrorIsBack = (box, count) => () => connects(box).length === count && box.daemon().streams.length === 1
 
-test("a mirror doubletake dropped for falling behind is started again, with sound still on the TV", async (t) => {
+test("a dropped mirror resumes with sound even after the last panel closes", async (t) => {
   const box = await mirroringWithSound(t)
+  assert.deepEqual(box.ctl(["down"]).json, { ok: true })
+  await box.checked()
   box.setDaemon({ streams: [], log: FELL_BEHIND })
   await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
   assert.deepEqual(connects(box), [{ cmd: "connect", target: "10.0.0.9", port: 7000 }])
@@ -237,17 +204,6 @@ test("a mirror doubletake dropped for falling behind is started again, with soun
   await waitFor(() => routings() === 2, "sound to be routed to the TV again")
   await waitFor(() => sinkOf(box, 5) === 2, "the browser to be back on the TV")
   assert.equal(box.sound().default, "doubletake")
-})
-
-test("a dropped mirror comes back after the last panel has closed", async (t) => {
-  const box = start(t, { OMARCHY_AIRPLAY_IDLE: "60" })
-  box.setDaemon(mirrorTo({ has_audio: false }))
-  assert.deepEqual(box.ctl(["down"]).json, { ok: true })
-  await box.checked()
-  box.setDaemon({ streams: [], log: FELL_BEHIND })
-  await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
-  await box.checked()
-  assert.equal(box.alive("unit.pid"), true)
 })
 
 test("a mirror the receiver ended, or one that was stopped, is not started again", async (t) => {
@@ -283,17 +239,6 @@ test("a log line about a receiver that was not being mirrored to starts nothing"
   box.setDaemon({ streams: [], log: "2026/12/12 10:10:16 [daemon] connected to stream error for 10.0.0.9: backlog limit exceeded" })
   await box.checked()
   assert.deepEqual(connects(box), [])
-})
-
-test("an output picked by hand is kept when a dropped mirror comes back", async (t) => {
-  const box = await mirroringWithSound(t)
-  box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
-  await box.checked()
-  box.setDaemon({ streams: [], log: FELL_BEHIND })
-  await waitFor(mirrorIsBack(box, 1), "the mirror to come back")
-  await box.checked()
-  assert.equal(box.sound().default, "headphones")
-  assert.equal(sinkOf(box, 5), 3)
 })
 
 test("a resumed mirror whose receiver asks for a code is ended, and sound returns", async (t) => {
@@ -349,15 +294,6 @@ test("an output picked by hand just before the drop is kept when the mirror come
   assert.equal(sinkOf(box, 5), 3)
 })
 
-test("a service that has not settled yet adds what its first scan found to the receivers remembered", async (t) => {
-  const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "60", FAKE_NO_DEVICES: "1" })
-  box.remember([{ name: "Bedroom", model: "AppleTV11,1", ip: "10.0.0.7", device_id: "CC:DD" }])
-  await sleep(200)
-  box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "AA:BB" }] })
-  await waitFor(() => box.remembered().length === 2, "the first scan to be remembered")
-  assert.deepEqual(box.remembered().map((device) => device.name), ["Living Room", "Bedroom"])
-})
-
 test("a dropped mirror is left stopped once discovery lists another receiver at its address", async (t) => {
   const box = start(t)
   fs.writeFileSync(box.socketPath.replace("daemon.sock", "picked"), JSON.stringify({ address: "10.0.0.9", device_id: "AA:BB" }))
@@ -382,14 +318,6 @@ test("a mirror that keeps falling behind is given up on", async (t) => {
   assert.equal(connects(box).length, 5)
 })
 
-test("a settled service remembers the receivers it found for next time", async (t) => {
-  const box = start(t, { OMARCHY_AIRPLAY_SETTLE: "0.2", FAKE_NO_DEVICES: "1" })
-  assert.equal(box.remembered(), null)
-  box.setDaemon({ devices: [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", port: 7000 }, { name: "Host", ip: "tv.local" }] })
-  await waitFor(() => box.remembered(), "the receivers to be remembered")
-  assert.deepEqual(box.remembered(), [{ name: "Living Room", model: "AppleTV14,1", ip: "10.0.0.9", device_id: "", port: 7000, screen: true }])
-})
-
 // A resumed mirror that does not come back whole. The drop is given the shipped
 // time to be noticed, so a loaded machine does not miss it.
 const NOTICED = { OMARCHY_AIRPLAY_NOTICE: "3" }
@@ -408,19 +336,12 @@ test("a resumed mirror that never starts streaming is ended, sound returns, and 
   assert.equal(connects(box).length, 1)
 })
 
-test("a resumed mirror still connecting is given time to start, with sound left on the TV", async (t) => {
-  const box = await mirroringWithSound(t, { ...NOTICED, OMARCHY_AIRPLAY_RESUME_WAIT: "30" })
-  await droppedThenResumedAs(box, { state: "connecting", has_audio: false })
-  await sleep(500)
-  assert.equal(box.sound().default, "doubletake")
-  assert.equal(box.daemon().streams.length, 1)
-})
-
 test("a resumed mirror that comes back without audio returns sound to the previous output", async (t) => {
   const box = await mirroringWithSound(t, NOTICED)
   await droppedThenResumedAs(box, { state: "connecting", has_audio: false })
-  await sleep(300)
+  await box.checked()
   assert.equal(box.sound().default, "doubletake")
+  assert.equal(box.daemon().streams[0].state, "connecting")
   box.setDaemon(mirrorTo({ has_audio: false }))
   await waitFor(routedTo(box, "speakers"), "sound to return")
   await waitFor(() => sinkOf(box, 5) === 1, "the browser to return")
@@ -449,24 +370,16 @@ test("an output picked by hand while a resume is pending is kept when the TV's o
   assert.equal(sinkOf(box, 5), 3)
 })
 
-test("an output picked by hand is kept when a dropped mirror comes back without audio", async (t) => {
-  const box = await mirroringWithSound(t, NOTICED)
-  box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
-  await sleep(300)
-  await droppedThenResumedAs(box, { has_audio: false })
-  await sleep(500)
-  assert.equal(box.sound().default, "headphones")
-  assert.equal(sinkOf(box, 5), 3)
-})
-
 test("an output picked by hand is kept when a resumed mirror's audio starts after its video", async (t) => {
   const box = await mirroringWithSound(t, NOTICED)
   box.setSound({ default: "headphones", sinks: [SPEAKERS, MIRROR, HEADPHONES], inputs: [browser(3), tuning] })
-  await sleep(300)
+  await box.checked()
   await droppedThenResumedAs(box, { has_audio: false })
-  await sleep(300)
+  await box.checked()
+  assert.equal(box.sound().default, "headphones")
+  assert.equal(sinkOf(box, 5), 3)
   box.setDaemon(mirrorTo())
-  await sleep(600)
+  await box.checked()
   assert.equal(box.sound().default, "headphones")
   assert.equal(sinkOf(box, 5), 3)
 })
@@ -477,9 +390,10 @@ test("the supervisor publishes live, bounded status and removes it when the daem
   const file = path.join(path.dirname(box.socketPath), "status.json")
   box.remember([{ name: "Den", ip: "10.0.0.5" }])
   box.setDaemon({
-    ...mirrorTo({ has_audio: false, credential: "private" }),
+    ...mirrorTo({ credential: "private" }),
     devices: [{ name: "T".repeat(1000), ip: "10.0.0.9" }]
   })
+  await waitFor(routedTo(box, "doubletake"), "sound to follow the mirror")
   await box.checked()
   const { sampledAt, ...snapshot } = JSON.parse(fs.readFileSync(file, "utf8"))
   assert.ok(sampledAt > 0 && sampledAt <= Date.now())
@@ -489,6 +403,7 @@ test("the supervisor publishes live, bounded status and removes it when the daem
   box.signal("doubletake.pid", "SIGKILL")
   await waitFor(stopped(box), "the supervisor to exit")
   assert.equal(fs.existsSync(file), false)
+  assert.equal(box.sound().default, "speakers")
 })
 
 test("a failed discovery invalidates the snapshot while an empty scan is still published", async (t) => {

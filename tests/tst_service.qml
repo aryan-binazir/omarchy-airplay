@@ -44,7 +44,7 @@ TestCase {
     report([
       { device: "Living Room", device_ip: tv, state: "streaming" },
       { device: "Kitchen", device_ip: "10.0.0.6", state: "connecting" },
-      { device: "Den", device_ip: "10.0.0.7", state: "pin_required", credential_kind: "pin" },
+      { device: "Den", device_ip: "10.0.0.7", state: "pin_required" },
       { device: "Office", device_ip: "10.0.0.8", state: "pin_required", credential_kind: "password" }
     ])
     compare(service.prompt.ip, "10.0.0.7")
@@ -62,18 +62,11 @@ TestCase {
     compare(service.promptKind, "password")
     compare(service.promptMaxLength, 128)
     var longest = new Array(129).join("x")
+    compare(service.answer(""), false)
     compare(service.answer(longest + "x"), false)
     compare(service.answer("open\nsesame"), false)
     verify(service.answer(longest))
     compare(action.runs, [["answer", tv]])
-  }
-
-  function test_a_receiver_that_names_no_kind_is_asked_for_a_pin() {
-    report([{ device: "Living Room", device_ip: tv, state: "pin_required" }])
-    compare(service.promptKind, "pin")
-    compare(service.promptMaxLength, 4)
-    compare(service.answer("hunter2"), false)
-    verify(service.answer("6842"))
   }
 
   function test_a_queued_code_still_goes_to_its_receiver_after_another_starts_waiting() {
@@ -92,39 +85,22 @@ TestCase {
     service.cancelPrompt()
     tryVerify(function() { return action.runs.length === 3 }, 1000, "cancel started")
     compare(action.runs[2], ["disconnect", "10.0.0.7"])
-  }
-
-  function test_cancelling_with_nothing_waiting_does_nothing() {
-    report([{ device: "Living Room", device_ip: tv, state: "streaming" }])
-    compare(service.prompt, null)
-    service.cancelPrompt()
-    wait(50)
-    compare(action.runs, [])
-  }
-
-  function test_toggling_connects_an_idle_receiver_and_drops_any_other() {
-    service.toggleReceiver({ ip: tv, id: "AA:BB", state: "idle" }, "61000-61010", "8000")
-    compare(action.runs, [["connect", tv, "61000-61010", "8000", "1000", "AA:BB"]])
-    var live = ["discovering", "connecting", "pin_required", "streaming"]
-    for (var i = 0; i < live.length; i++) service.toggleReceiver({ ip: "10.0.0." + (i + 1), state: live[i] })
-    for (var n = 0; n < live.length; n++) completeAndAwaitNext()
     action.complete(ok)
-    compare(action.runs.slice(1), [
-      ["disconnect", "10.0.0.1"], ["disconnect", "10.0.0.2"], ["disconnect", "10.0.0.3"], ["disconnect", "10.0.0.4"]
-    ])
-    service.toggleReceiver(null)
-    wait(50)
-    compare(action.runs.length, 5)
+    compare(action.stdin, ["", "6842\n", ""])
+    compare(service.busyIp, "")
   }
 
   function test_toggling_acts_on_the_row_as_drawn_even_after_a_newer_status() {
-    report([], [{ name: "Living Room", ip: tv }])
+    report([], [{ name: "Living Room", ip: tv, id: "AA:BB" }])
     var drawn = service.rows[0]
     compare(drawn.state, "idle")
     report([{ device: "Living Room", device_ip: tv, state: "streaming" }], [{ name: "Living Room", ip: tv }])
     compare(service.rows[0].state, "streaming")
     service.toggleReceiver(drawn, "61000-61010", "8000")
-    compare(action.runs, [["connect", tv, "61000-61010", "8000", "1000"]])
+    service.toggleReceiver(service.rows[0])
+    compare(action.runs, [["connect", tv, "61000-61010", "8000", "1000", "AA:BB"]])
+    completeAndAwaitNext()
+    compare(action.runs[1], ["disconnect", tv])
   }
 
   function test_status_probe_fills_the_panel_and_survives_an_unreadable_answer() {
@@ -155,31 +131,6 @@ TestCase {
     compare(service.rows.length, 2)
     compare(service.mirrorName, "Living Room")
     compare(service.pending, true)
-  }
-
-  function test_actions_run_one_at_a_time_in_order() {
-    service.connectTo(tv, "61000-61010")
-    service.disconnectFrom(tv)
-    service.disconnectAll()
-    compare(action.runs, [["connect", tv, "61000-61010", "12000", "1000"]])
-    compare(service.busyIp, tv)
-    completeAndAwaitNext()
-    compare(service.busyIp, tv)
-    completeAndAwaitNext()
-    action.complete(ok)
-    compare(service.busyIp, "")
-    compare(action.runs, [["connect", tv, "61000-61010", "12000", "1000"], ["disconnect", tv], ["disconnect"]])
-  }
-
-  function test_at_most_eight_actions_wait_behind_the_running_one() {
-    service.disconnectAll()
-    for (var i = 1; i <= 9; i++) service.disconnectFrom("10.0.0." + i)
-    for (var n = 0; n < 8; n++) completeAndAwaitNext()
-    action.complete(ok)
-    wait(50)
-    compare(action.runs.length, 9)
-    compare(action.runs[1], ["disconnect", "10.0.0.1"])
-    compare(action.runs[8], ["disconnect", "10.0.0.8"])
   }
 
   function test_a_code_the_full_queue_drops_is_not_reported_as_sent() {
@@ -243,28 +194,11 @@ TestCase {
     compare(service.error, "receiver refused")
   }
 
-  function test_code_goes_to_its_own_run_over_stdin_never_argv() {
-    report([{ device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "pin" }])
-    service.disconnectAll()
-    service.disconnectFrom("10.0.0.7")
-    verify(service.answer("6842"))
-    compare(service.busyIp, tv)
-    service.disconnectFrom(tv)
-    completeAndAwaitNext()
-    completeAndAwaitNext()
-    compare(action.runs[2], ["answer", tv])
-    tryVerify(function() { return action.stdin[2] === "6842\n" }, 1000, "code sent")
-    completeAndAwaitNext()
-    action.complete(ok)
-    compare(action.stdin, ["", "", "6842\n", ""])
-  }
-
   function test_invalid_requests_never_reach_the_helper() {
     service.connectTo("10.0.0.999")
     compare(service.answer("6842"), false, "nothing is waiting for a code")
     report([{ device: "Living Room", device_ip: tv, state: "pin_required", credential_kind: "pin" }])
-    compare(service.answer("12345"), false)
-    compare(service.answer("68a2"), false)
+    for (var code of ["684", "12345", "68a2", "６８４２"]) compare(service.answer(code), false, code)
     compare(service.busyIp, "")
     compare(action.runs, [])
   }

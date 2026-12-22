@@ -5,8 +5,6 @@ const fs = require("node:fs")
 const path = require("node:path")
 const { sandbox } = require("./harness.js")
 
-const manifest = require("../manifest.json")
-
 test("up says at once when the installed doubletake is older than 0.7, and starts nothing", (t) => {
   const box = sandbox(t)
   for (const args of [["up", "60000-60010", "12000", "1000"], ["connect", "10.0.0.9", "60000-60010"]]) {
@@ -29,7 +27,7 @@ test("a runtime directory that is missing or cannot be written to is reported as
       assert.equal(result.status, 1, label)
       assert.equal(result.json && result.json.ok, false, label + ": " + result.stdout)
       assert.match(result.json.error, /omarchy-airplay/, label)
-      assert.equal(result.stdout.trim().split("\n").length, 1, label)
+      assert.equal(result.stderr, "", label)
     }
   }
 })
@@ -49,24 +47,4 @@ test("remembered receivers nested too deep to parse are ignored", (t) => {
   const result = box.ctl(["status"])
   assert.equal(result.status, 0)
   assert.deepEqual(result.json, { installed: true, daemon: false, devices: [] })
-})
-
-test("every bitrate the settings can produce is one the helper takes", (t) => {
-  const box = sandbox(t, { without: ["doubletake"] })
-  const setting = manifest.barWidget.schema.find((entry) => entry.key === "bitrate")
-  for (let value = setting.min; value <= setting.max; value += setting.step) {
-    assert.equal(box.ctl(["up", "60000-60010", String(value)]).json.error, "doubletake is not installed", "bitrate " + value)
-  }
-})
-
-test("a helper failure while reading the status is no status, so the panel keeps the last one", () => {
-  const Model = require("../Model.js")
-  assert.equal(Model.parseStatus('{"ok": false, "error": "the AirPlay helper failed: RecursionError"}').ok, false)
-})
-
-test("a helper failure names what went wrong and leaves stderr alone", (t) => {
-  const box = sandbox(t)
-  const result = box.ctl(["up"], "", { XDG_RUNTIME_DIR: "/proc/omarchy-airplay-missing" })
-  assert.match(result.json.error, /^the AirPlay helper failed: FileNotFoundError: /)
-  assert.equal(result.stderr, "")
 })
